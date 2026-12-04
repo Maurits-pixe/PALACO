@@ -125,8 +125,27 @@ def check_view(view, pin):
 
 def assess(left,left_pin,right,right_pin,head):
     try:
-        for obj in (left,left_pin,right,right_pin,head):
+        for obj in (left_pin,right_pin,head):
             validate_shape(obj)
+        # A continuity view contains up to four independently bounded v64 bundles.
+        # Bound the envelope first, then each round and each v64 component.
+        for view in (left,right):
+            if not isinstance(view, dict) or set(view) != {"schema", "rounds"}:
+                raise ValueError("invalid_view_envelope")
+            validate_shape(view["schema"])
+            rounds = view["rounds"]
+            if not isinstance(rounds, list) or not 1 <= len(rounds) <= 4:
+                raise ValueError("invalid_round_envelope")
+            for rec in rounds:
+                if not isinstance(rec, dict) or set(rec) != {"round", "previous_sha256", "evidence"}:
+                    raise ValueError("invalid_round_envelope")
+                validate_shape(rec["round"])
+                validate_shape(rec["previous_sha256"])
+                evidence = rec["evidence"]
+                if not isinstance(evidence, dict) or set(evidence) != FIELDS:
+                    raise ValueError("invalid_evidence_envelope")
+                for component in evidence.values():
+                    validate_shape(component)
     except (TypeError,ValueError,OverflowError,RecursionError,MemoryError) as exc:
         return verdict(["invalid_structure:"+type(exc).__name__])
     if (not isinstance(head,dict) or set(head)!={
