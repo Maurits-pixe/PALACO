@@ -62,6 +62,16 @@ class PublicationContinuityTests(unittest.TestCase):
                   "production_commit_performed"):
             self.assertFalse(v[k])
 
+    def test_oversized_round_envelope(self):
+        self.left["rounds"] *= 3
+        result = self.check()
+        self.assertFalse(result["publication_evidence_valid"])
+        self.assertEqual((result["decision"], result["authorization"]), ("HOLD", "DENY"))
+
+    def test_noncanonical_component(self):
+        self.left["rounds"][0]["evidence"]["revocations"] = {"bad": 1.5}
+        self.assertFalse(self.check()["publication_evidence_valid"])
+
     def test_missing_round(self):
         self.right["rounds"].pop()
         self.assertIn("right:invalid_continuity_view",self.check()["errors"])
