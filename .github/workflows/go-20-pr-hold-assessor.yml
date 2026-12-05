@@ -59,6 +59,7 @@ on:
       - 'scripts/pr_publication_continuity.py'
       - 'scripts/pr_independent_anchor_custody.py'
       - 'scripts/pr_witness_authority_succession.py'
+      - 'scripts/pr_integrated_authority_custody.py'
       - 'tests/test_pr_hold_assessor.py'
       - 'tests/test_pr_attestation_chain.py'
       - 'tests/test_pr_attestation_policy.py'
@@ -116,6 +117,7 @@ on:
       - 'tests/test_pr_publication_continuity.py'
       - 'tests/test_pr_independent_anchor_custody.py'
       - 'tests/test_pr_witness_authority_succession.py'
+      - 'tests/test_pr_integrated_authority_custody.py'
       - 'tests/go20_postgres_recovery_idempotency.sql'
       - 'tests/run_go20_postgres_recovery_idempotency_disposable.sh'
       - 'tests/run_go20_postgres_recovery_faults_disposable.sh'
@@ -208,6 +210,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_pr_publication_continuity.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_independent_anchor_custody.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_witness_authority_succession.py' -v
+          python3 -m unittest discover -s tests -p 'test_pr_integrated_authority_custody.py' -v
 
   disposable-postgres:
     runs-on: ubuntu-latest
