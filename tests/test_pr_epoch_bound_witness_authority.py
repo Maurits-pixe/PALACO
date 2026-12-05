@@ -147,5 +147,54 @@ class EpochTests(unittest.TestCase):
         self.reject("incomplete_epoch_coverage")
 
 
+class FullEpochChainTests(unittest.TestCase):
+    def setUp(self):
+        import test_pr_integrated_authority_custody as integrated
+        self.base = integrated.IntegratedTests("test_full_chain")
+        self.addCleanup(self.base.doCleanups)
+        self.base.setUp()
+        b = self.base
+        self.fixture = b.c.publication_fixture.base
+        self.bindings = {"schema": SCHEMA, "entries": []}
+        reg = b.history["entries"][0]["register"]
+        for rec in b.c.left["rounds"]:
+            entry = {"round": rec["round"], "epoch": 1,
+                     "register_sha256": canonical_hash(reg),
+                     "round_sha256": canonical_hash(rec), "signatures": []}
+            for wid in sorted(reg["members"])[:2]:
+                stmt = {"schema": STATEMENT, "repository": "Maurits-pixe/PALACO",
+                        "round": entry["round"], "epoch": entry["epoch"],
+                        "register_sha256": entry["register_sha256"],
+                        "round_sha256": entry["round_sha256"],
+                        "integration_pin_sha256": canonical_hash(b.ip),
+                        "witness_id": wid, "decision": "HOLD", "authorization": "DENY"}
+                entry["signatures"].append({"witness_id": wid,
+                    "signature_ed25519_hex": self.fixture.secrets[wid].sign(
+                        bytes.fromhex(canonical_hash(stmt))).hex()})
+            self.bindings["entries"].append(entry)
+        self.pin = {"integration_pin_sha256": canonical_hash(b.ip),
+                    "minimum_epoch": 1, "bindings_sha256": canonical_hash(self.bindings)}
+
+    def check(self):
+        b, c = self.base, self.base.c
+        result = assess(c.left, c.lp, c.right, c.rp, c.head, c.receipts,
+                        c.trust, c.pin, b.history, b.sp, b.ip, self.bindings, self.pin)
+        self.assertEqual((result["decision"], result["authorization"]), ("HOLD", "DENY"))
+        self.assertIs(result["trusted_time_verified"], False)
+        return result
+
+    def test_real_chain(self):
+        result = self.check()
+        self.assertTrue(result["epoch_evidence_valid"], result["errors"])
+        self.assertEqual(result["rounds_verified"], 2)
+
+    def test_real_chain_forged_epoch_signature(self):
+        self.bindings["entries"][0]["signatures"][0]["signature_ed25519_hex"] = "0"*128
+        self.pin["bindings_sha256"] = canonical_hash(self.bindings)
+        result = self.check()
+        self.assertFalse(result["epoch_evidence_valid"])
+        self.assertIn("invalid_epoch_signature", result["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()
