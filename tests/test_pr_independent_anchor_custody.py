@@ -122,6 +122,7 @@ class FullChainTests(unittest.TestCase):
         base = fixtures.PublicationContinuityTests("test_valid_history_still_hold_deny")
         base.setUp()
         self.addCleanup(base.doCleanups)
+        self.publication_fixture = base
         self.left, self.right = base.left, base.right
         self.lp, self.rp, self.head = base.left_pin, base.right_pin, base.head
         self.pin["history_sha256"] = canonical_hash(self.left)
