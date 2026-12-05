@@ -3640,3 +3640,8 @@ blijft altijd `decision: HOLD`,
 `deployment_authorized: false`,
 `production_commit_performed: false`.
 GO-13 HOLD; PR #109 Draft; geen merge of productie-uitrol.
+
+
+### v65.2 — bounded regression execution and independent advisory blocker
+
+The v65.1 candidate `c9c498a96cb3797a31f0c4e6c662866d6e6c6a5c` has 10 successful workflows, one failed GO-18 workflow and one cancelled GO-20 workflow. GO-20 run 47450879467 completed disposable-postgres successfully but its advisory-tests job was cancelled during publication-continuity regressions. Partial successes are not a complete pass. The advisory-tests timeout is raised from five to ten minutes; no test is removed or skipped by this change. GO-18 run 47450879555 reported GHSA-c38w-74pg-36hr for rust:rsa@0.9.10. No waiver or remediation is asserted. Both blockers require fresh verification before accepting the v65 baseline. DRAFT / GO-13 HOLD / authorization DENY remain unchanged.
