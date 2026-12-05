@@ -70,6 +70,17 @@ def check_view(view, pin):
             continue
         data=rec["evidence"]
         local=data["independent_pin"]
+        # Diagnose rollback even when changed publication signatures also fail
+        # the immutable publication pin. Never accept this evidence on that basis.
+        registry = data["revocations"]
+        if isinstance(registry, dict) and isinstance(registry.get("entries"), list):
+            observed = {(item["custodian_id"], item["public_key_hex"]): item["effective_snapshot"]
+                        for item in registry["entries"] if isinstance(item, dict)
+                        and isinstance(item.get("custodian_id"), str)
+                        and isinstance(item.get("public_key_hex"), str)
+                        and type(item.get("effective_snapshot")) is int}
+            if any(observed.get(key) != when for key, when in retained.items()):
+                errors.append(f"revocation_removed_or_redated:{i}")
         if (not isinstance(local,dict) or
                 type(local.get("quorum")) is not int or
                 local["quorum"]<pin["minimum_quorum"] or
