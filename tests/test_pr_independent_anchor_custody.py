@@ -112,5 +112,34 @@ class CustodyTests(unittest.TestCase):
         self.assertIn("overlapping_custody_roles", self.check()["errors"])
 
 
+class FullChainTests(unittest.TestCase):
+    """Use the real v65/v64 chain, not a successful-verdict mock."""
+    def setUp(self):
+        CustodyTests.setUp(self)
+        # Stop only the fixture mock before exercising the real verifier.
+        self.doCleanups()
+        import test_pr_publication_continuity as fixtures
+        base = fixtures.PublicationContinuityTests("test_valid_history_still_hold_deny")
+        base.setUp()
+        self.addCleanup(base.doCleanups)
+        self.left, self.right = base.left, base.right
+        self.lp, self.rp, self.head = base.left_pin, base.right_pin, base.head
+        self.pin["history_sha256"] = canonical_hash(self.left)
+        self.pin["minimum_round"] = self.lp["last_round"]
+        self.sign()
+
+    sign = CustodyTests.sign
+    check = CustodyTests.check
+
+    def test_valid(self):
+        result = self.check()
+        self.assertTrue(result["custody_evidence_valid"], result["errors"])
+        self.assertEqual(result["receipts_verified"], 2)
+
+    def test_invalid_prior(self):
+        self.right["rounds"][1]["previous_sha256"] = "f"*64
+        self.assertIn("v65_reverification_failed", self.check()["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()
