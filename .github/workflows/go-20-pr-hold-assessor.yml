@@ -64,6 +64,7 @@ on:
       - 'scripts/pr_independent_temporal_authority.py'
       - 'scripts/pr_temporal_authority_succession.py'
       - 'scripts/pr_integrated_temporal_succession.py'
+      - 'scripts/pr_temporal_authority_windows.py'
       - 'tests/test_pr_hold_assessor.py'
       - 'tests/test_pr_attestation_chain.py'
       - 'tests/test_pr_attestation_policy.py'
@@ -126,6 +127,7 @@ on:
       - 'tests/test_pr_independent_temporal_authority.py'
       - 'tests/test_pr_temporal_authority_succession.py'
       - 'tests/test_pr_integrated_temporal_succession.py'
+      - 'tests/test_pr_temporal_authority_windows.py'
       - 'tests/go20_postgres_recovery_idempotency.sql'
       - 'tests/run_go20_postgres_recovery_idempotency_disposable.sh'
       - 'tests/run_go20_postgres_recovery_faults_disposable.sh'
@@ -223,6 +225,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_pr_independent_temporal_authority.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_temporal_authority_succession.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_integrated_temporal_succession.py' -v
+          python3 -m unittest discover -s tests -p 'test_pr_temporal_authority_windows.py' -v
 
   disposable-postgres:
     runs-on: ubuntu-latest
