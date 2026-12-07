@@ -78,7 +78,10 @@ class ManifestTests(unittest.TestCase):
         for name in INPUTS:
             with self.subTest(name=name):
                 original = self.bundle[name]
-                self.bundle[name] = {"tampered": True}
+                if name in ("left", "right"):
+                    self.bundle[name] = dict(original, schema="tampered")
+                else:
+                    self.bundle[name] = {"tampered": True}
                 try:
                     self.reject("manifest_input_mismatch:" + name)
                 finally:
