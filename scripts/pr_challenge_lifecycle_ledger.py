@@ -8,6 +8,7 @@ The caller MUST provide full v48 sources; no caller-supplied approval booleans.
 """
 from __future__ import annotations
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from pr_audit_integrity import canonical_hash, is_hex
 from pr_archive_availability_challenge import assess as assess_v48
@@ -49,15 +50,19 @@ class ChallengeLedger:
                 not Path(location).is_absolute() or not Path(location).parent.is_dir()):
             raise ValueError("explicit_absolute_test_database_required")
         self.database = location
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             db.executescript(DDL)
 
     def _connect(self):
         connection = sqlite3.connect(self.database, timeout=10, isolation_level=None)
-        connection.execute("PRAGMA busy_timeout=10000")
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=FULL")
-        return connection
+        try:
+            connection.execute("PRAGMA busy_timeout=10000")
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=FULL")
+            return connection
+        except BaseException:
+            connection.close()
+            raise
 
     @staticmethod
     def _valid_challenge(challenge, pin):
@@ -156,7 +161,7 @@ class ChallengeLedger:
     def inspect(self, nonce_sha256: str):
         if not is_hex(nonce_sha256, 64):
             return None
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             return db.execute(
                 "SELECT state,issued_at,expires_at,consumed_at "
                 "FROM challenge_ledger WHERE nonce_sha256=?",
