@@ -72,6 +72,7 @@ on:
       - 'scripts/pr_independent_observer_epoch_attestation.py'
       - 'scripts/pr_attestation_authority_succession.py'
       - 'scripts/pr_integrated_attestation_succession.py'
+      - 'scripts/pr_constitutional_trust_manifest.py'
       - 'tests/test_pr_hold_assessor.py'
       - 'tests/test_pr_attestation_chain.py'
       - 'tests/test_pr_attestation_policy.py'
@@ -142,6 +143,7 @@ on:
       - 'tests/test_pr_independent_observer_epoch_attestation.py'
       - 'tests/test_pr_attestation_authority_succession.py'
       - 'tests/test_pr_integrated_attestation_succession.py'
+      - 'tests/test_pr_constitutional_trust_manifest.py'
       - 'tests/go20_postgres_recovery_idempotency.sql'
       - 'tests/run_go20_postgres_recovery_idempotency_disposable.sh'
       - 'tests/run_go20_postgres_recovery_faults_disposable.sh'
@@ -167,7 +169,7 @@ permissions:
 jobs:
   advisory-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Checkout candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -247,6 +249,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_pr_independent_observer_epoch_attestation.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_attestation_authority_succession.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_integrated_attestation_succession.py' -v
+          python3 -m unittest discover -s tests -p 'test_pr_constitutional_trust_manifest.py' -v
 
   disposable-postgres:
     runs-on: ubuntu-latest
