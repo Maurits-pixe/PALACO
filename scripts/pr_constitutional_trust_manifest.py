@@ -7,6 +7,7 @@ Offline validation never grants authorization.
 from pr_audit_integrity import canonical_hash, is_hex
 from pr_governance_hardening import validate_shape
 from pr_integrated_attestation_succession import assess as assess_v80
+from pr_publication_continuity import FIELDS as PUBLICATION_FIELDS
 
 SCHEMA = "palaco.go20-constitutional-trust-manifest.v1"
 POLICY_VERSION = 81
@@ -68,6 +69,26 @@ def verdict(errors):
             "deployment_authorized": False}
 
 
+def validate_publication_view(view):
+    """Preserve v65's bounded round/component structure before hashing."""
+    if type(view) is not dict or set(view) != {"schema", "rounds"}:
+        raise ValueError("invalid_publication_envelope")
+    validate_shape(view["schema"])
+    rounds = view["rounds"]
+    if type(rounds) is not list or not 1 <= len(rounds) <= 4:
+        raise ValueError("invalid_publication_rounds")
+    for record in rounds:
+        if type(record) is not dict or set(record) != {"round", "previous_sha256", "evidence"}:
+            raise ValueError("invalid_publication_record")
+        validate_shape(record["round"])
+        validate_shape(record["previous_sha256"])
+        evidence = record["evidence"]
+        if type(evidence) is not dict or set(evidence) != PUBLICATION_FIELDS:
+            raise ValueError("invalid_publication_components")
+        for component in evidence.values():
+            validate_shape(component)
+
+
 def assess(bundle, manifest, external_pin):
     try:
         for obj in (manifest, external_pin):
@@ -83,7 +104,10 @@ def assess(bundle, manifest, external_pin):
         # Each of the fixed 37 documents retains its original bounded shape.
         # A composite wrapper must not impose a second, smaller aggregate limit.
         for name in INPUTS:
-            validate_shape(bundle[name])
+            if name in ("left", "right"):
+                validate_publication_view(bundle[name])
+            else:
+                validate_shape(bundle[name])
         if (type(manifest) is not dict or set(manifest) != {
                 "schema", "repository", "policy_version", "decision",
                 "authorization", "input_sha256", "role_sha256"}
