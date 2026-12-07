@@ -39,8 +39,12 @@ class DisposableSQLiteReplay:
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._database), timeout=5, isolation_level=None)
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            return conn
+        except BaseException:
+            conn.close()
+            raise
 
     @staticmethod
     def _encode(value: object) -> str:
