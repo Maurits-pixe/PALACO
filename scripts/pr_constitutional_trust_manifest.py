@@ -70,7 +70,7 @@ def verdict(errors):
 
 def assess(bundle, manifest, external_pin):
     try:
-        for obj in (bundle, manifest, external_pin):
+        for obj in (manifest, external_pin):
             validate_shape(obj)
         if (type(external_pin) is not dict or set(external_pin) != {
                 "manifest_sha256", "minimum_policy_version"}
@@ -80,6 +80,10 @@ def assess(bundle, manifest, external_pin):
             return verdict(["invalid_constitutional_pin_or_policy_floor"])
         if (type(bundle) is not dict or set(bundle) != set(INPUTS)):
             return verdict(["incomplete_or_unknown_evidence_inputs"])
+        # Each of the fixed 37 documents retains its original bounded shape.
+        # A composite wrapper must not impose a second, smaller aggregate limit.
+        for name in INPUTS:
+            validate_shape(bundle[name])
         if (type(manifest) is not dict or set(manifest) != {
                 "schema", "repository", "policy_version", "decision",
                 "authorization", "input_sha256", "role_sha256"}
