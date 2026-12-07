@@ -80,6 +80,7 @@ on:
       - 'tests/test_pr_replay_transaction_contract.py'
       - 'tests/test_pr_replay_interleavings.py'
       - 'tests/test_pr_replay_sqlite_harness.py'
+      - 'tests/test_pr_sqlite_resource_lifecycle.py'
       - 'tests/test_pr_audit_integrity.py'
       - 'tests/test_pr_audit_export.py'
       - 'tests/test_pr_signed_audit_checkpoint.py'
@@ -186,6 +187,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_pr_replay_transaction_contract.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_replay_interleavings.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_replay_sqlite_harness.py' -v
+          python3 -m unittest discover -s tests -p 'test_pr_sqlite_resource_lifecycle.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_audit_integrity.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_audit_export.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_signed_audit_checkpoint.py' -v
