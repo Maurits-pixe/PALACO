@@ -50,6 +50,7 @@ jobs:
           EXPECTED_SUBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SUBJECT"
+          printf 'subject_commit=%s\nsubject_tree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
       - name: Generate GO-17 SPDX inventory
         run: python3 tools/generate_go17_spdx_sbom.py
       - name: Query GitHub advisory database
