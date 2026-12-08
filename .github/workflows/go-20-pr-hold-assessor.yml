@@ -2,6 +2,8 @@ name: GO-20 offline evidence assessor
 on:
   pull_request:
     paths:
+      - 'scripts/pr_cross_workflow_epoch.py'
+      - 'tests/test_pr_cross_workflow_epoch.py'
       - 'scripts/pr_cross_workflow_succession.py'
       - 'tests/test_pr_cross_workflow_succession.py'
       - 'scripts/pr_cross_workflow_signed.py'
@@ -207,6 +209,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PYTHONPATH: "${{ github.workspace }}/scripts:${{ github.workspace }}"
         run: |
+          python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_epoch.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_succession.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_signed.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_anchored.py' -v
