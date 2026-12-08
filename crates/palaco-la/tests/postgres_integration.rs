@@ -2,7 +2,8 @@ use std::env;
 
 use chrono::Utc;
 use ed25519_dalek::SigningKey;
-use sqlx::postgres::PgPoolOptions;
+use sqlx_postgres::PgPoolOptions;
+use sqlx_core::{query::query, query_scalar::query_scalar};
 use uuid::Uuid;
 
 use palaco_la::{
@@ -168,7 +169,7 @@ async fn postgres_rejects_direct_event_mutation() {
         .await
         .expect("append must succeed");
 
-    let update = sqlx::query("UPDATE la.events SET event_type = 'Tampered' WHERE event_id = $1")
+    let update = query("UPDATE la.events SET event_type = 'Tampered' WHERE event_id = $1")
         .bind(first.event_id.value())
         .execute(store.pool())
         .await;
@@ -177,7 +178,7 @@ async fn postgres_rejects_direct_event_mutation() {
         "UPDATE must be rejected by the append-only trigger"
     );
 
-    let delete = sqlx::query("DELETE FROM la.events WHERE event_id = $1")
+    let delete = query("DELETE FROM la.events WHERE event_id = $1")
         .bind(first.event_id.value())
         .execute(store.pool())
         .await;
@@ -225,7 +226,7 @@ async fn postgres_serializes_concurrent_appends_per_aggregate() {
     let events = store.load(aggregate_id).await.expect("load must succeed");
     assert_eq!(events.len(), 2);
 
-    let head_sequence: i64 = sqlx::query_scalar(
+    let head_sequence: i64 = query_scalar(
         "SELECT current_sequence FROM la.aggregate_heads WHERE aggregate_id = $1",
     )
     .bind(aggregate_id.value())
