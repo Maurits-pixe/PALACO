@@ -205,6 +205,7 @@ jobs:
       - name: Run isolated standard-library regressions
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: "${{ github.workspace }}/scripts:${{ github.workspace }}"
         run: |
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_succession.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_signed.py' -v
