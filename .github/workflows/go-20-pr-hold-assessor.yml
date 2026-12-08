@@ -28,6 +28,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PYTHONPATH: "${{ github.workspace }}/scripts:${{ github.workspace }}"
         run: |
+          python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_verify.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_epoch.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_succession.py' -v
           python3 -m unittest discover -s tests -p 'test_pr_cross_workflow_signed.py' -v
