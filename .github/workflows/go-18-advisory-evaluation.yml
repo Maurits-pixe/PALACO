@@ -16,17 +16,6 @@ on:
       - ".github/workflows/go-18-advisory-evaluation.yml"
   pull_request:
     branches: [main, candidate/offline-pr-hold-assessor-20261122]
-    paths:
-      - "Cargo.lock"
-      - "**/package-lock.json"
-      - ".github/workflows/**"
-      - "tools/generate_go17_spdx_sbom.py"
-      - "tools/evaluate_go18_advisories.py"
-      - "tools/verify_go18_advisory_policy.py"
-      - "evidence/governance/GO-18-ADVISORY-POLICY.json"
-      - "evidence/governance/GO-18-ADVISORY-EXCEPTIONS.json"
-      - "evidence/governance/GO-18-DEPENDENCY-ADVISORY-EVALUATION.md"
-      - ".github/workflows/go-18-advisory-evaluation.yml"
   schedule:
     - cron: "43 4 * * *"
   workflow_dispatch:
