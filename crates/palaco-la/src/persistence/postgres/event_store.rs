@@ -1,6 +1,8 @@
 use chrono::{DateTime, Utc};
 use ed25519_dalek::Signature;
-use sqlx::{Row, postgres::PgPool};
+use sqlx_core::{row::Row, query::query, migrate::{Migration, MigrationType, Migrator}};
+use sqlx_postgres::{PgPool, PgRow};
+use std::borrow::Cow;
 use uuid::Uuid;
 
 use crate::event::{AggregateId, EventEnvelope, EventId, SchemaVersion, Sequence};
@@ -26,7 +28,16 @@ impl PgEventStore {
     }
 
     pub async fn migrate(&self) -> Result<(), EventStoreError> {
-        sqlx::migrate!("./migrations")
+        let migrator = Migrator {
+            migrations: Cow::Owned(vec![
+                Migration::new(1, Cow::Borrowed("create la events"), MigrationType::Simple,
+                    Cow::Borrowed(include_str!("../../../migrations/0001_create_la_events.sql")), false),
+                Migration::new(2, Cow::Borrowed("create la aggregate heads"), MigrationType::Simple,
+                    Cow::Borrowed(include_str!("../../../migrations/0002_create_la_aggregate_heads.sql")), false),
+            ]),
+            ..Migrator::DEFAULT
+        };
+        migrator
             .run(&self.pool)
             .await
             .map_err(|error| EventStoreError::Persistence(error.to_string()))
@@ -60,7 +71,7 @@ impl EventStore for PgEventStore {
             .await
             .map_err(|error| EventStoreError::Persistence(error.to_string()))?;
 
-        sqlx::query(
+        query(
             "INSERT INTO la.aggregate_heads (aggregate_id, aggregate_type, current_sequence, current_event_hash)
              VALUES ($1, $2, 0, NULL)
              ON CONFLICT (aggregate_id) DO NOTHING",
@@ -71,7 +82,7 @@ impl EventStore for PgEventStore {
         .await
         .map_err(|error| EventStoreError::Persistence(error.to_string()))?;
 
-        let head = sqlx::query(
+        let head = query(
             "SELECT aggregate_type, current_sequence, current_event_hash
              FROM la.aggregate_heads
              WHERE aggregate_id = $1
@@ -117,7 +128,7 @@ impl EventStore for PgEventStore {
             return Err(EventStoreError::PredecessorConflict);
         }
 
-        sqlx::query(
+        query(
             "INSERT INTO la.events (
                 event_id, event_type, aggregate_id, aggregate_type, sequence,
                 occurred_at, recorded_at, actor_id, authority_reference,
@@ -164,7 +175,7 @@ impl EventStore for PgEventStore {
             }
         })?;
 
-        sqlx::query(
+        query(
             "UPDATE la.aggregate_heads
              SET current_sequence = $2, current_event_hash = $3
              WHERE aggregate_id = $1",
@@ -198,7 +209,7 @@ impl EventStore for PgEventStore {
         &self,
         aggregate_id: AggregateId,
     ) -> Result<Option<EventEnvelope>, EventStoreError> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT event_id, event_type, aggregate_id, aggregate_type, sequence,
                     occurred_at, recorded_at, actor_id, authority_reference,
                     correlation_id, causation_id, payload, payload_hash,
@@ -224,7 +235,7 @@ async fn load_events(
 ) -> Result<Vec<EventEnvelope>, EventStoreError> {
     let rows = match after {
         Some(sequence) => {
-            sqlx::query(
+            query(
                 "SELECT event_id, event_type, aggregate_id, aggregate_type, sequence,
                         occurred_at, recorded_at, actor_id, authority_reference,
                         correlation_id, causation_id, payload, payload_hash,
@@ -239,7 +250,7 @@ async fn load_events(
             .await
         }
         None => {
-            sqlx::query(
+            query(
                 "SELECT event_id, event_type, aggregate_id, aggregate_type, sequence,
                         occurred_at, recorded_at, actor_id, authority_reference,
                         correlation_id, causation_id, payload, payload_hash,
@@ -258,7 +269,7 @@ async fn load_events(
     rows.into_iter().map(event_from_row).collect()
 }
 
-fn event_from_row(row: sqlx::postgres::PgRow) -> Result<EventEnvelope, EventStoreError> {
+fn event_from_row(row: PgRow) -> Result<EventEnvelope, EventStoreError> {
     let signature_bytes: Vec<u8> = row
         .try_get("signature")
         .map_err(|error| EventStoreError::Persistence(error.to_string()))?;
