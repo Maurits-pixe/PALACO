@@ -1,13 +1,14 @@
 """Read-only, bounded HTTPS transport for the GO-20 evidence adapter.
 
-Redirects are deliberately disabled. GitHub log downloads that require a
-redirect remain unavailable until a separately reviewed transport is supplied.
+Log redirects are opt-in, single-hop, and use an externally configured exact
+host allowlist. API credentials are never forwarded to download hosts.
 No trust or authorization decision is made by this transport.
 """
 import json
 import re
 import ssl
 import http.client
+from urllib.parse import urlsplit
 
 _API_HOST = "api.github.com"
 _PATH = re.compile(r"/repos/Maurits-pixe/PALACO/actions/(?:runs/[1-9][0-9]{0,18}|jobs/[1-9][0-9]{0,18}(?:/logs)?)")
@@ -20,10 +21,19 @@ class TransportError(Exception):
 
 
 class GitHubReadOnlyTransport:
-    def __init__(self, token, timeout=15):
+    def __init__(self, token, timeout=15, download_hosts=()):
         if (type(token) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", token)
                 or type(timeout) is not int or not 1 <= timeout <= 30):
             raise TransportError("invalid_transport_configuration")
+        if (type(download_hosts) is not tuple or len(download_hosts) > 8
+                or any(type(h) is not str or len(h) > 253
+                       or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+", h)
+                       or h == _API_HOST
+                       or not (h.endswith(".actions.githubusercontent.com")
+                               or h.endswith(".blob.core.windows.net"))
+                       for h in download_hosts)):
+            raise TransportError("invalid_download_hosts")
+        self._download_hosts = frozenset(download_hosts)
         self._token = token
         self._timeout = timeout
 
@@ -32,18 +42,50 @@ class GitHubReadOnlyTransport:
             raise TransportError("invalid_api_path")
         if type(limit) is not int or not 1 <= limit <= MAX_LOG:
             raise TransportError("invalid_download_limit")
+        result = self._request(_API_HOST, path, limit, accept, authenticated=True,
+                               allow_redirect=path.endswith("/logs") and bool(self._download_hosts))
+        if type(result) is bytes:
+            return result
+        host, target = result
+        return self._request(host, target, limit, accept, authenticated=False,
+                             allow_redirect=False)
+
+    def _redirect(self, response):
+        locations = response.headers.get_all("Location", [])
+        if len(locations) != 1:
+            raise TransportError("invalid_redirect")
+        location = locations[0]
+        if (type(location) is not str or not 1 <= len(location) <= 8192
+                or any(ord(ch) < 33 or ord(ch) > 126 for ch in location)
+                or "\\" in location or "#" in location):
+            raise TransportError("invalid_redirect")
+        try:
+            url = urlsplit(location)
+            if (url.scheme != "https" or url.netloc not in self._download_hosts
+                    or url.hostname != url.netloc or not url.path.startswith("/")
+                    or url.path.startswith("//") or not url.query):
+                raise TransportError("unapproved_redirect")
+            return url.hostname, url.path + "?" + url.query
+        except ValueError:
+            raise TransportError("invalid_redirect") from None
+
+    def _request(self, host, path, limit, accept, *, authenticated, allow_redirect):
         context = ssl.create_default_context()
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        connection = http.client.HTTPSConnection(_API_HOST, 443, timeout=self._timeout, context=context)
+        connection = http.client.HTTPSConnection(host, 443, timeout=self._timeout, context=context)
         try:
-            connection.request("GET", path, headers={
-                "Authorization": "Bearer " + self._token,
+            headers = {
                 "Accept": accept,
                 "User-Agent": "PALACO-GO20-Evidence",
-                "X-GitHub-Api-Version": "2022-11-28",
                 "Accept-Encoding": "identity",
-            })
+            }
+            if authenticated:
+                headers["Authorization"] = "Bearer " + self._token
+                headers["X-GitHub-Api-Version"] = "2022-11-28"
+            connection.request("GET", path, headers=headers)
             response = connection.getresponse()
+            if response.status == 302 and allow_redirect:
+                return self._redirect(response)
             if response.status != 200:
                 raise TransportError("unexpected_http_status")
             if response.getheader("Content-Encoding", "identity").lower() != "identity":
