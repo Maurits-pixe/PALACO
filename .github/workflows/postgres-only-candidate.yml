@@ -32,10 +32,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate subject and record tree
+        env:
+          EXPECTED_SUBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SUBJECT"
+          printf 'subject_commit=%s\nsubject_tree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
       - name: Resolve candidate lockfile using Cargo
         run: |
           cargo --version
-          cargo metadata --format-version 1 > /tmp/palaco-cargo-metadata.json
+          cargo metadata --locked --format-version 1 > /tmp/palaco-cargo-metadata.json
           python3 - <<'PY'
           import tomllib
           with open("Cargo.lock", "rb") as f:
@@ -45,6 +53,8 @@ jobs:
           if found:
               raise SystemExit(f"Unexpected dependencies: {found}")
           PY
+      - name: Require unchanged committed lockfile
+        run: git diff --exit-code -- Cargo.lock
       - name: Preserve generated lockfile as candidate evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
