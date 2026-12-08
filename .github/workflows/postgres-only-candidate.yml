@@ -3,10 +3,6 @@ on:
   pull_request:
     branches:
       - candidate/offline-pr-hold-assessor-20261122
-    paths:
-      - 'crates/palaco-la/**'
-      - 'Cargo.lock'
-      - '.github/workflows/postgres-only-candidate.yml'
 permissions:
   contents: read
 jobs:
