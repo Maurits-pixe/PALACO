@@ -15,7 +15,7 @@ on:
       - "evidence/governance/GO-18-DEPENDENCY-ADVISORY-EVALUATION.md"
       - ".github/workflows/go-18-advisory-evaluation.yml"
   pull_request:
-    branches: [main]
+    branches: [main, candidate/offline-pr-hold-assessor-20261122]
     paths:
       - "Cargo.lock"
       - "**/package-lock.json"
