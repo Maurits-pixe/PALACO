@@ -2,6 +2,11 @@ name: GO-20 offline evidence assessor
 on:
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - '.github/workflows/go-18-advisory-evaluation.yml'
+      - '.github/workflows/postgres-only-candidate.yml'
       - 'scripts/pr_hold_assessor.py'
       - 'scripts/pr_attestation_chain.py'
       - 'scripts/pr_attestation_policy.py'
