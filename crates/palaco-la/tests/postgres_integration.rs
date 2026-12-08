@@ -2,7 +2,8 @@ use std::env;
 
 use chrono::Utc;
 use ed25519_dalek::SigningKey;
-use sqlx::postgres::PgPoolOptions;
+use sqlx_postgres::PgPoolOptions;
+use sqlx_core::{query::query, query_scalar::query_scalar};
 use uuid::Uuid;
 
 use palaco_la::{
@@ -168,7 +169,7 @@ async fn postgres_rejects_direct_event_mutation() {
         .await
         .expect("append must succeed");
 
-    let update = sqlx::query("UPDATE la.events SET event_type = 'Tampered' WHERE event_id = $1")
+    let update = query("UPDATE la.events SET event_type = 'Tampered' WHERE event_id = $1")
         .bind(first.event_id.value())
         .execute(store.pool())
         .await;
@@ -177,7 +178,7 @@ async fn postgres_rejects_direct_event_mutation() {
         "UPDATE must be rejected by the append-only trigger"
     );
 
-    let delete = sqlx::query("DELETE FROM la.events WHERE event_id = $1")
+    let delete = query("DELETE FROM la.events WHERE event_id = $1")
         .bind(first.event_id.value())
         .execute(store.pool())
         .await;
@@ -225,7 +226,7 @@ async fn postgres_serializes_concurrent_appends_per_aggregate() {
     let events = store.load(aggregate_id).await.expect("load must succeed");
     assert_eq!(events.len(), 2);
 
-    let head_sequence: i64 = sqlx::query_scalar(
+    let head_sequence: i64 = query_scalar(
         "SELECT current_sequence FROM la.aggregate_heads WHERE aggregate_id = $1",
     )
     .bind(aggregate_id.value())
@@ -233,4 +234,27 @@ async fn postgres_serializes_concurrent_appends_per_aggregate() {
     .await
     .expect("aggregate head must exist");
     assert_eq!(head_sequence, 2);
+}
+
+
+#[tokio::test]
+async fn postgres_embedded_migrations_preserve_original_checksums_and_are_idempotent() {
+    use sha2::{Digest, Sha384};
+    let store = store().await;
+    store.migrate().await.expect("migration replay must succeed");
+    let rows = query("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
+        .fetch_all(store.pool())
+        .await
+        .expect("migration history must be readable");
+    use sqlx_core::row::Row;
+    let sources = [
+        (1_i64, include_str!("../migrations/0001_create_la_events.sql")),
+        (2_i64, include_str!("../migrations/0002_create_la_aggregate_heads.sql")),
+    ];
+    assert_eq!(rows.len(), sources.len());
+    for (row, (version, source)) in rows.iter().zip(sources) {
+        assert_eq!(row.get::<i64, _>("version"), version);
+        assert!(row.get::<bool, _>("success"));
+        assert_eq!(row.get::<Vec<u8>, _>("checksum"), Sha384::digest(source.as_bytes()).to_vec());
+    }
 }

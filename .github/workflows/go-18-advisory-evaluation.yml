@@ -15,18 +15,7 @@ on:
       - "evidence/governance/GO-18-DEPENDENCY-ADVISORY-EVALUATION.md"
       - ".github/workflows/go-18-advisory-evaluation.yml"
   pull_request:
-    branches: [main]
-    paths:
-      - "Cargo.lock"
-      - "**/package-lock.json"
-      - ".github/workflows/**"
-      - "tools/generate_go17_spdx_sbom.py"
-      - "tools/evaluate_go18_advisories.py"
-      - "tools/verify_go18_advisory_policy.py"
-      - "evidence/governance/GO-18-ADVISORY-POLICY.json"
-      - "evidence/governance/GO-18-ADVISORY-EXCEPTIONS.json"
-      - "evidence/governance/GO-18-DEPENDENCY-ADVISORY-EVALUATION.md"
-      - ".github/workflows/go-18-advisory-evaluation.yml"
+    branches: [main, candidate/offline-pr-hold-assessor-20261122]
   schedule:
     - cron: "43 4 * * *"
   workflow_dispatch:
@@ -43,6 +32,14 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact checked-out subject
+        env:
+          EXPECTED_SUBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SUBJECT"
+          printf 'subject_commit=%s\nsubject_tree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
       - name: Generate GO-17 SPDX inventory
         run: python3 tools/generate_go17_spdx_sbom.py
       - name: Query GitHub advisory database

@@ -1,0 +1,65 @@
+name: PostgreSQL only candidate resolution
+on:
+  pull_request:
+    branches:
+      - candidate/offline-pr-hold-assessor-20261122
+permissions:
+  contents: read
+jobs:
+  resolution:
+    if: github.head_ref == 'candidate/postgres-only-v83-3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f
+        env:
+          POSTGRES_DB: palaco_test
+          POSTGRES_USER: palaco_test
+          POSTGRES_PASSWORD: palaco_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U palaco_test -d palaco_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate subject and record tree
+        env:
+          EXPECTED_SUBJECT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SUBJECT"
+          printf 'subject_commit=%s\nsubject_tree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+      - name: Resolve candidate lockfile using Cargo
+        run: |
+          cargo --version
+          cargo metadata --locked --format-version 1 > /tmp/palaco-cargo-metadata.json
+          python3 - <<'PY'
+          import tomllib
+          with open("Cargo.lock", "rb") as f:
+              packages = tomllib.load(f)["package"]
+          forbidden = {"rsa", "sqlx-mysql", "sqlx-sqlite", "sqlx-macros", "sqlx-macros-core"}
+          found = sorted({p["name"] for p in packages} & forbidden)
+          if found:
+              raise SystemExit(f"Unexpected dependencies: {found}")
+          PY
+      - name: Require unchanged committed lockfile
+        run: git diff --exit-code -- Cargo.lock
+      - name: Preserve generated lockfile as candidate evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: postgres-only-resolved-lockfile
+          path: Cargo.lock
+          if-no-files-found: error
+      - name: Compile workspace and verify PostgreSQL integration
+        env:
+          DATABASE_URL: postgres://palaco_test:palaco_test@127.0.0.1:5432/palaco_test
+        run: |
+          cargo check --workspace --all-targets --locked
+          cargo test -p palaco-la --test postgres_integration --locked
