@@ -1,0 +1,124 @@
+name: GO-19R Resolution 010 signed RPM and transaction probe
+
+on:
+  push:
+    branches: [candidate/go13-resolution-010-signed-rpm]
+    paths: [.github/workflows/go-19r-keycloak-resolution-010.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signed-rpm-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      UBI_REF: registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
+      KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    steps:
+      - name: Resolve exact advisory RPM locations
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p probe-evidence probe-context/rpms
+          printf '%s\n' "$UBI_REF" "$KEYCLOAK_REF" > probe-evidence/pinned-images.txt
+          docker pull --platform linux/amd64 "$UBI_REF"
+          for name in glibc glibc-common glibc-langpack-en; do
+            spec="$name-2.34-290.el9_9.2.x86_64"
+            docker run --rm --platform linux/amd64 --entrypoint /bin/bash "$UBI_REF" -c 'set -euo pipefail; dnf -q --refresh --disablerepo="*" --enablerepo=ubi-9-baseos-rpms repoquery --available --arch=x86_64 --location "$1"' -- "$spec" > "probe-evidence/$name.location.txt"
+          done
+      - name: Fetch only exact RPMs over HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import subprocess
+          for name in ("glibc", "glibc-common", "glibc-langpack-en"):
+              filename = name + "-2.34-290.el9_9.2.x86_64.rpm"
+              lines = (Path("probe-evidence") / (name + ".location.txt")).read_text().splitlines()
+              if len(lines) != 1:
+                  raise SystemExit("missing or ambiguous vendor location")
+              url = lines[0]
+              u = urlsplit(url)
+              if u.scheme != "https" or u.netloc != "cdn-ubi.redhat.com" or u.query or u.fragment or "%" in u.path or not u.path.startswith("/content/public/ubi/") or u.path.split("/")[-1] != filename or any(p in (".", "..") for p in u.path.split("/")):
+                  raise SystemExit("unexpected vendor RPM URL")
+              subprocess.run(["curl", "--fail", "--silent", "--show-error", "--proto", "=https", "--max-time", "120", "--max-filesize", "30000000", "--output", str(Path("probe-context/rpms") / filename), url], check=True)
+          PY
+          sha256sum probe-context/rpms/*.rpm > probe-evidence/rpm-sha256.txt
+      - name: Verify RPM signatures and exact package identities in isolated key database
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --platform linux/amd64 --entrypoint /bin/bash -v "$PWD/probe-context/rpms:/rpms:ro" "$UBI_REF" -c '
+            set -euo pipefail
+            export LC_ALL=C
+            key=/etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
+            test -s "$key"
+            sha256sum "$key"
+            db="$(mktemp -d)"
+            rpm --dbpath "$db" --initdb
+            rpm --dbpath "$db" --import "$key"
+            for name in glibc glibc-common glibc-langpack-en; do
+              f="/rpms/$name-2.34-290.el9_9.2.x86_64.rpm"
+              output="$(rpmkeys --dbpath "$db" --checksig --verbose "$f")"
+              printf "%s\n" "$output"
+              printf "%s\n" "$output" | grep -Eq "Signature.*: OK"
+              if printf "%s\n" "$output" | grep -Eiq "NOKEY|NOT OK|BAD|NOTTRUSTED"; then exit 1; fi
+              identity="$(rpm -qp --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}" "$f")"
+              test "$identity" = "$name|0|2.34|290.el9_9.2|x86_64"
+              printf "verified_identity=%s\n" "$identity"
+            done
+          ' 2>&1 | tee probe-evidence/rpm-verification.txt
+      - name: Build disposable probe containing exact upstream filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe-context/Dockerfile <<'EOF'
+          ARG KEYCLOAK_REF
+          ARG UBI_REF
+          FROM ${KEYCLOAK_REF} AS upstream
+          FROM ${UBI_REF}
+          USER 0
+          COPY --from=upstream / /target/
+          COPY rpms/ /rpms/
+          EOF
+          docker build --platform linux/amd64 --network none --build-arg "KEYCLOAK_REF=$KEYCLOAK_REF" --build-arg "UBI_REF=$UBI_REF" -t palaco-go19r-rpm-probe:010 probe-context 2>&1 | tee probe-evidence/probe-build.txt
+      - name: Test RPM transaction without installing into copied Keycloak root
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --platform linux/amd64 --entrypoint /bin/bash palaco-go19r-rpm-probe:010 -c '
+            set -euo pipefail
+            export LC_ALL=C
+            for name in glibc glibc-common glibc-langpack-en; do
+              actual="$(rpm --root /target -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}" "$name")"
+              printf "baseline=%s\n" "$actual"
+              test "$actual" = "$name|0|2.34|290.el9_9|x86_64"
+            done
+            mkdir -p /target/tmp/palaco-rpm-probe
+            cp /rpms/*.rpm /target/tmp/palaco-rpm-probe/
+            rpm --root /target -Uvh --test /target/tmp/palaco-rpm-probe/*.rpm
+            for name in glibc glibc-common glibc-langpack-en; do
+              actual="$(rpm --root /target -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}" "$name")"
+              test "$actual" = "$name|0|2.34|290.el9_9|x86_64"
+              printf "unchanged=%s\n" "$actual"
+            done
+            echo "TRANSACTION_TEST_ONLY=PASS"
+          ' 2>&1 | tee probe-evidence/transaction-test.txt
+      - name: Preserve evidence and mandatory non-authorization statement
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p probe-evidence
+          printf '%s\n' 'RPM transaction test only; no install or patched Keycloak image.' 'RPM trust anchored in pinned UBI key file, not independently authenticated vendor key.' 'GO-19 BLOCKED; RELEASE HOLD; AUTHORIZATION DENY.' > probe-evidence/scope.txt
+      - name: Upload text evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-rpm-resolution-010
+          path: probe-evidence/
+          if-no-files-found: error
+          retention-days: 30
