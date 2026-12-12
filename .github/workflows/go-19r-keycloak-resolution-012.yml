@@ -81,7 +81,29 @@ jobs:
           98e2a11467d4e461f70813b501d6a302cd75a8393f7e74c05b31fd6d760fdc54  probe-context/rpms/glibc-common-2.34-290.el9_9.2.x86_64.rpm
           877f1ebfa74f442463b63a7fee417cc13e74385f597eaa01f8bafe45546b3ac1  probe-context/rpms/glibc-langpack-en-2.34-290.el9_9.2.x86_64.rpm
           EOF
-          curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 100000 --output probe-context/vendor-key.asc https://www.redhat.com/security/data/fd431d51.txt
+          # Official release-key-2 link from Red Hat Product Signing Keys.
+          key_url=https://security.access.redhat.com/data/fd431d51.txt
+          printf '%s\n' "$key_url" > probe-evidence/vendor-key-source.txt
+          status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 100000 --output probe-evidence/vendor-key-response.txt --write-out '%{http_code}' "$key_url")"
+          test "$status" = 200
+          sha256sum probe-evidence/vendor-key-response.txt > probe-evidence/vendor-key-response-sha256.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          raw = Path("probe-evidence/vendor-key-response.txt").read_bytes()
+          if not 0 < len(raw) <= 100000:
+              raise SystemExit("invalid key response size")
+          lines = raw.decode("ascii").splitlines()
+          begin = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+          end = "-----END PGP PUBLIC KEY BLOCK-----"
+          if lines.count(begin) != 1 or lines.count(end) != 1:
+              raise SystemExit("expected exactly one public key armor block")
+          a, b = lines.index(begin), lines.index(end)
+          if b <= a or any(line.startswith("-----") for i, line in enumerate(lines) if i not in (a, b)):
+              raise SystemExit("unexpected armor structure")
+          if any(line.strip() for line in lines[b+1:]):
+              raise SystemExit("unexpected trailing key response content")
+          Path("probe-context/vendor-key.asc").write_text("\n".join(lines[a:b+1]) + "\n", encoding="ascii")
+          PY
           export GNUPGHOME="$(mktemp -d)"
           chmod 700 "$GNUPGHOME"
           gpg --batch --with-colons --show-keys --fingerprint probe-context/vendor-key.asc > probe-evidence/vendor-key-fingerprint.txt
