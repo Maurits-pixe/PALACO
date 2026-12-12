@@ -1,0 +1,105 @@
+name: GO-19R Keycloak 26.8.2 candidate scan
+
+on:
+  push:
+    branches: [candidate/go13-resolution-007-keycloak-scan]
+    paths: [.github/workflows/go-19r-keycloak-resolution-007.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan-keycloak-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolve official tag to immutable Linux amd64 manifest
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-out
+          image=quay.io/keycloak/keycloak:26.8.2
+          docker buildx imagetools inspect --raw "$image" > evidence-out/index.json
+          python3 - <<'PY'
+          import json, re, os, hashlib
+          from pathlib import Path
+          raw = Path("evidence-out/index.json").read_bytes()
+          index = json.loads(raw)
+          hits = [m for m in index["manifests"] if m.get("platform", {}).get("os") == "linux" and m.get("platform", {}).get("architecture") == "amd64"]
+          if len(hits) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", hits[0]["digest"]):
+              raise SystemExit("ambiguous or invalid amd64 manifest")
+          digest = hits[0]["digest"]
+          ref = "quay.io/keycloak/keycloak@" + digest
+          Path("evidence-out/resolved-ref.txt").write_text(ref + "\n")
+          Path("evidence-out/index-sha256.txt").write_text(hashlib.sha256(raw).hexdigest() + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("ref=" + ref + "\n")
+          PY
+      - name: Scan immutable candidate with all vulnerability severities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          scan-type: image
+          image-ref: ${{ steps.resolve.outputs.ref }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: evidence-out/trivy-candidate.json
+          exit-code: "0"
+          version: v0.76.0
+          cache: false
+      - name: Validate report binding and record all blocking findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root = Path("evidence-out")
+          ref = (root / "resolved-ref.txt").read_text().strip()
+          raw = (root / "trivy-candidate.json").read_bytes()
+          def unique(pairs):
+              result = {}
+              for k, v in pairs:
+                  if k in result:
+                      raise ValueError("duplicate key")
+                  result[k] = v
+              return result
+          d = json.loads(raw, object_pairs_hook=unique)
+          m = d["Metadata"]
+          assert ref in m["RepoDigests"] or m.get("Reference") == ref
+          assert m["ImageConfig"]["architecture"] == "amd64" and m["ImageConfig"]["os"] == "linux"
+          results = d["Results"]
+          assert isinstance(results, list) and {"os-pkgs", "lang-pkgs"} <= {r["Class"] for r in results}
+          counts = dict.fromkeys(("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"), 0)
+          blockers = []
+          for result in results:
+              for v in result.get("Vulnerabilities") or []:
+                  s = v.get("Severity", "UNKNOWN")
+                  assert s in counts
+                  counts[s] += 1
+                  if s in ("UNKNOWN", "HIGH", "CRITICAL"):
+                      blockers.append({k: v.get(k) for k in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion", "Severity")})
+          summary = {"image": ref, "report_sha256": hashlib.sha256(raw).hexdigest(), "severity_counts": counts, "blocking_findings": blockers, "authorization": "DENY", "release": "HOLD"}
+          (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("blocking_findings=" + str(len(blockers)))
+          print("release=HOLD")
+          PY
+      - name: Record scanner version and database metadata
+        if: always()
+        run: |
+          mkdir -p evidence-out
+          trivy --version > evidence-out/trivy-version.txt
+      - name: Preserve candidate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-keycloak-resolution-007
+          path: evidence-out/
+          if-no-files-found: error
+          retention-days: 30
