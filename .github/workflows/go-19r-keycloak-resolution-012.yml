@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           cat <<'EOF' | sha256sum --check --strict
-          ec14a172d9d50cb84956a4771b97693d4ba5121287a8384fc121dd15b7e  probe-context/rpms/glibc-2.34-290.el9_9.2.x86_64.rpm
+          ec14a172d9d50cb84956a4771b97693a6533d4ba5121287a8384fc121dd15b7e  probe-context/rpms/glibc-2.34-290.el9_9.2.x86_64.rpm
           98e2a11467d4e461f70813b501d6a302cd75a8393f7e74c05b31fd6d760fdc54  probe-context/rpms/glibc-common-2.34-290.el9_9.2.x86_64.rpm
           877f1ebfa74f442463b63a7fee417cc13e74385f597eaa01f8bafe45546b3ac1  probe-context/rpms/glibc-langpack-en-2.34-290.el9_9.2.x86_64.rpm
           EOF
