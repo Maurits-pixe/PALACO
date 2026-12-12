@@ -1,0 +1,221 @@
+name: GO-19R Resolution 012 isolated glibc installation and scan
+
+on:
+  push:
+    branches: [candidate/go13-resolution-012-glibc-install]
+    paths: [.github/workflows/go-19r-keycloak-resolution-012.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signed-rpm-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      UBI_REF: registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
+      KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    steps:
+      - name: Resolve exact advisory RPM locations
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p probe-evidence probe-context/rpms
+          printf '%s\n' "$UBI_REF" "$KEYCLOAK_REF" > probe-evidence/pinned-images.txt
+          docker pull --platform linux/amd64 "$UBI_REF"
+          for name in glibc glibc-common glibc-langpack-en; do
+            spec="$name-2.34-290.el9_9.2.x86_64"
+            docker run --rm --platform linux/amd64 --entrypoint /bin/bash "$UBI_REF" -c 'set -euo pipefail; dnf -q --refresh --disablerepo="*" --enablerepo=ubi-9-baseos-rpms repoquery --available --arch=x86_64 --location "$1"' -- "$spec" > "probe-evidence/$name.location.txt"
+          done
+      - name: Fetch only exact RPMs over HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import subprocess
+          for name in ("glibc", "glibc-common", "glibc-langpack-en"):
+              filename = name + "-2.34-290.el9_9.2.x86_64.rpm"
+              lines = (Path("probe-evidence") / (name + ".location.txt")).read_text().splitlines()
+              if len(lines) != 1:
+                  raise SystemExit("missing or ambiguous vendor location")
+              url = lines[0]
+              u = urlsplit(url)
+              if u.scheme != "https" or u.netloc != "cdn-ubi.redhat.com" or u.query or u.fragment or "%" in u.path or not u.path.startswith("/content/public/ubi/") or u.path.split("/")[-1] != filename or any(p in (".", "..") for p in u.path.split("/")):
+                  raise SystemExit("unexpected vendor RPM URL")
+              subprocess.run(["curl", "--fail", "--silent", "--show-error", "--proto", "=https", "--max-time", "120", "--max-filesize", "30000000", "--output", str(Path("probe-context/rpms") / filename), url], check=True)
+          PY
+          sha256sum probe-context/rpms/*.rpm > probe-evidence/rpm-sha256.txt
+      - name: Verify RPM signatures and exact package identities in isolated key database
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --platform linux/amd64 --entrypoint /bin/bash -v "$PWD/probe-context/rpms:/rpms:ro" "$UBI_REF" -c '
+            set -euo pipefail
+            export LC_ALL=C
+            key=/etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release
+            test -s "$key"
+            sha256sum "$key"
+            db="$(mktemp -d)"
+            rpm --dbpath "$db" --initdb
+            rpm --dbpath "$db" --import "$key"
+            for name in glibc glibc-common glibc-langpack-en; do
+              f="/rpms/$name-2.34-290.el9_9.2.x86_64.rpm"
+              output="$(rpmkeys --dbpath "$db" --checksig --verbose "$f")"
+              printf "%s\n" "$output"
+              printf "%s\n" "$output" | grep -Eq "Signature.*: OK"
+              if printf "%s\n" "$output" | grep -Eiq "NOKEY|NOT OK|BAD|NOTTRUSTED"; then exit 1; fi
+              identity="$(rpm -qp --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}" "$f")"
+              test "$identity" = "$name|0|2.34|290.el9_9.2|x86_64"
+              printf "verified_identity=%s\n" "$identity"
+            done
+          ' 2>&1 | tee probe-evidence/rpm-verification.txt
+      - name: Pin previously observed RPM bytes and authenticate vendor public key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' | sha256sum --check --strict
+          ec14a172d9d50cb84956a4771b97693d4ba5121287a8384fc121dd15b7e  probe-context/rpms/glibc-2.34-290.el9_9.2.x86_64.rpm
+          98e2a11467d4e461f70813b501d6a302cd75a8393f7e74c05b31fd6d760fdc54  probe-context/rpms/glibc-common-2.34-290.el9_9.2.x86_64.rpm
+          877f1ebfa74f442463b63a7fee417cc13e74385f597eaa01f8bafe45546b3ac1  probe-context/rpms/glibc-langpack-en-2.34-290.el9_9.2.x86_64.rpm
+          EOF
+          curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 100000 --output probe-context/vendor-key.asc https://www.redhat.com/security/data/fd431d51.txt
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --with-colons --show-keys --fingerprint probe-context/vendor-key.asc > probe-evidence/vendor-key-fingerprint.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split(":") for r in Path("probe-evidence/vendor-key-fingerprint.txt").read_text().splitlines()]
+          pubs = [i for i, r in enumerate(rows) if r[0] == "pub"]
+          assert len(pubs) == 1
+          i = pubs[0]
+          assert rows[i+1][0] == "fpr" and rows[i+1][9] == "567E347AD0044ADE55BA8A5F199E2F91FD431D51"
+          PY
+          sha256sum probe-context/vendor-key.asc > probe-evidence/vendor-key-sha256.txt
+          rm -rf "$GNUPGHOME"
+      - name: Build disposable helper with exact upstream root and pinned RPMs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe-context/Dockerfile <<'EOF'
+          FROM quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51 AS upstream
+          FROM registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c AS helper
+          USER 0
+          COPY --from=upstream / /target/
+          COPY rpms/ /rpms/
+          COPY vendor-key.asc /vendor-key.asc
+          EOF
+          docker build --platform linux/amd64 --network none -t palaco-go19r-install-helper:012 probe-context 2>&1 | tee probe-evidence/helper-build.txt
+      - name: Reverify using authenticated key and install only into disposable root
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe-context/install.sh <<'EOF'
+          set -euo pipefail
+          export LC_ALL=C
+          db="$(mktemp -d)"
+          rpm --dbpath "$db" --initdb
+          rpm --dbpath "$db" --import /vendor-key.asc
+          for name in glibc glibc-common glibc-langpack-en; do
+            f="/rpms/$name-2.34-290.el9_9.2.x86_64.rpm"
+            output="$(rpmkeys --dbpath "$db" --checksig --verbose "$f")"
+            printf '%s\n' "$output"
+            printf '%s\n' "$output" | grep -Eq 'RSA/SHA256 Signature, key ID fd431d51: OK'
+            if printf '%s\n' "$output" | grep -Eiq 'NOKEY|NOT OK|BAD|NOTTRUSTED'; then exit 1; fi
+            test "$(rpm -qp --qf '%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}' "$f")" = "$name|0|2.34|290.el9_9.2|x86_64"
+            test "$(rpm --root /target -q --qf '%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}' "$name")" = "$name|0|2.34|290.el9_9|x86_64"
+          done
+          mkdir /target/tmp/palaco-rpm-probe
+          cp /rpms/*.rpm /vendor-key.asc /target/tmp/palaco-rpm-probe/
+          rpm --root /target --import /target/tmp/palaco-rpm-probe/vendor-key.asc
+          rpm --root /target -Uvh --test /target/tmp/palaco-rpm-probe/*.rpm 2>&1 | tee /tmp/rpm-test.log
+          if grep -Eiq 'NOKEY|NOT OK|BAD|NOTTRUSTED' /tmp/rpm-test.log; then exit 1; fi
+          rpm --root /target -Uvh /target/tmp/palaco-rpm-probe/*.rpm 2>&1 | tee /tmp/rpm-install.log
+          if grep -Eiq 'NOKEY|NOT OK|BAD|NOTTRUSTED' /tmp/rpm-install.log; then exit 1; fi
+          for name in glibc glibc-common glibc-langpack-en; do
+            identity="$(rpm --root /target -q --qf '%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}' "$name")"
+            test "$identity" = "$name|0|2.34|290.el9_9.2|x86_64"
+            printf 'installed=%s\n' "$identity"
+          done
+          rm -rf /target/tmp/palaco-rpm-probe
+          echo ISOLATED_INSTALL=PASS
+          EOF
+          docker create --name palaco-go19r-install-012 --network none --platform linux/amd64 --entrypoint /bin/bash palaco-go19r-install-helper:012 /install.sh
+          docker cp probe-context/install.sh palaco-go19r-install-012:/install.sh
+          docker start -a palaco-go19r-install-012 2>&1 | tee probe-evidence/install-log.txt
+          test "$(docker inspect --format '{{.State.ExitCode}}' palaco-go19r-install-012)" = 0
+          grep -Fx 'ISOLATED_INSTALL=PASS' probe-evidence/install-log.txt
+      - name: Construct scan-only filesystem image with no runtime configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker commit palaco-go19r-install-012 palaco-go19r-installed-helper:012
+          mkdir scan-context
+          cat > scan-context/Dockerfile <<'EOF'
+          FROM palaco-go19r-installed-helper:012 AS patched
+          FROM scratch
+          COPY --from=patched /target/ /
+          EOF
+          docker build --platform linux/amd64 --network none -t palaco-go19r-scan-only:012 scan-context
+          docker image inspect palaco-go19r-scan-only:012 > probe-evidence/scan-image-inspect.json
+          docker image inspect --format '{{.Id}}' palaco-go19r-scan-only:012 > probe-evidence/scan-image-id.txt
+      - name: Scan local filesystem image with full vulnerability coverage
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_PLATFORM: linux/amd64
+          TRIVY_IMAGE_SRC: docker
+        with:
+          scan-type: image
+          image-ref: palaco-go19r-scan-only:012
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: probe-evidence/trivy-patched.json
+          exit-code: "0"
+          version: v0.76.0
+          cache: false
+      - name: Verify local scan identity and record remaining findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          p = Path("probe-evidence")
+          raw = (p / "trivy-patched.json").read_bytes()
+          d = json.loads(raw)
+          image_id = (p / "scan-image-id.txt").read_text().strip()
+          assert d["Metadata"]["ImageID"] == image_id
+          assert {"os-pkgs", "lang-pkgs"} <= {r["Class"] for r in d["Results"]}
+          counts = dict.fromkeys(("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"), 0)
+          blocking = []
+          for r in d["Results"]:
+              for v in r.get("Vulnerabilities") or []:
+                  s = v.get("Severity", "UNKNOWN")
+                  assert s in counts
+                  counts[s] += 1
+                  if s in ("HIGH", "CRITICAL", "UNKNOWN"):
+                      blocking.append({k: v.get(k) for k in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion", "Severity")})
+          summary = {"image_id": image_id, "report_sha256": hashlib.sha256(raw).hexdigest(), "severity_counts": counts, "blocking_findings": blocking, "scope": "SCAN_ONLY_FILESYSTEM", "release": "HOLD", "authorization": "DENY"}
+          (p / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("blocking_findings=" + str(len(blocking)))
+          PY
+      - name: Preserve scope and scanner metadata
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p probe-evidence
+          printf '%s\n' 'Disposable installation and scan-only filesystem image, not deployable Keycloak.' 'No runtime config preservation or functional integration claim.' 'GO-19 remains BLOCKED; RELEASE HOLD; AUTHORIZATION DENY.' > probe-evidence/scope.txt
+          if command -v trivy >/dev/null; then trivy --version > probe-evidence/trivy-version.txt; fi
+      - name: Upload evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-glibc-install-resolution-012
+          path: probe-evidence/
+          if-no-files-found: error
+          retention-days: 30
