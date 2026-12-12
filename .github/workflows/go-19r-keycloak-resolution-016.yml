@@ -1,0 +1,171 @@
+name: GO-19R Resolution 016 Java trust and Guava evidence
+
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-keycloak-resolution-016.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  java-trust-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    steps:
+      - name: Inspect immutable upstream image and package identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p trust-evidence java-probe
+          printf '%s\n' "$KEYCLOAK_REF" > trust-evidence/image-ref.txt
+          docker pull --platform linux/amd64 "$KEYCLOAK_REF"
+          docker image inspect "$KEYCLOAK_REF" > trust-evidence/image-inspect.json
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$KEYCLOAK_REF" -c 'set -euo pipefail; rpm -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\n" ca-certificates java-21-openjdk-headless; command -v java; java -version; readlink -f "$(command -v java)"' > trust-evidence/packages.txt 2>&1
+          grep -Fx 'ca-certificates|0|2026.2.92_v9.0.319|90.3.el9_8|noarch' trust-evidence/packages.txt
+      - name: Compile trusted local Java trust-manager inventory probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > java-probe/TrustInventory.java <<'EOF'
+          import java.nio.file.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+          import javax.net.ssl.*;
+          public final class TrustInventory {
+            static String hex(byte[] b) {
+              StringBuilder s = new StringBuilder();
+              for (byte v : b) s.append(String.format(Locale.ROOT, "%02x", v & 255));
+              return s.toString();
+            }
+            public static void main(String[] args) throws Exception {
+              String home = System.getProperty("java.home");
+              Path cacerts = Paths.get(home, "lib", "security", "cacerts");
+              Path real = cacerts.toRealPath();
+              System.out.println("JAVA_HOME=" + home);
+              System.out.println("TRUSTSTORE_REALPATH=" + real);
+              System.out.println("TRUSTSTORE_SHA256=" + hex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(real))));
+              System.out.println("EXPLICIT_TRUSTSTORE=" + System.getProperty("javax.net.ssl.trustStore", "UNSET"));
+              System.out.println("JSSECACERTS_EXISTS=" + Files.exists(Paths.get(home, "lib", "security", "jssecacerts")));
+              TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+              factory.init((KeyStore)null);
+              TreeSet<String> rows = new TreeSet<>();
+              int managers = 0;
+              for (TrustManager tm : factory.getTrustManagers()) {
+                if (!(tm instanceof X509TrustManager)) continue;
+                managers++;
+                for (X509Certificate cert : ((X509TrustManager)tm).getAcceptedIssuers()) {
+                  String name = cert.getSubjectX500Principal().getName();
+                  rows.add(hex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())) + "\t" + name);
+                }
+              }
+              if (managers != 1 || rows.isEmpty()) throw new IllegalStateException("missing or ambiguous X509 trust managers");
+              System.out.println("ISSUER_COUNT=" + rows.size());
+              for (String row : rows) System.out.println("ISSUER\t" + row);
+            }
+          }
+          EOF
+          javac --release 11 -d java-probe java-probe/TrustInventory.java
+          sha256sum java-probe/TrustInventory.java java-probe/TrustInventory.class > trust-evidence/probe-sha256.txt
+          cp java-probe/TrustInventory.java trust-evidence/
+      - name: Inventory effective default JVM trust without network or Keycloak startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/java-probe:/probe:ro" --entrypoint java "$KEYCLOAK_REF" -cp /probe TrustInventory > trust-evidence/trust-inventory.txt
+          python3 - <<'PY'
+          import json, re, hashlib
+          from pathlib import Path
+          p = Path("trust-evidence")
+          raw = (p / "trust-inventory.txt").read_bytes()
+          rows = raw.decode().splitlines()
+          issuers = [r.split("\t", 2) for r in rows if r.startswith("ISSUER\t")]
+          assert issuers and all(len(r) == 3 and re.fullmatch(r"[a-f0-9]{64}", r[1]) for r in issuers)
+          assert len({r[1] for r in issuers}) == len(issuers)
+          assert [r for r in rows if r.startswith("ISSUER_COUNT=")] == ["ISSUER_COUNT=" + str(len(issuers))]
+          assert "EXPLICIT_TRUSTSTORE=UNSET" in rows
+          assert "JSSECACERTS_EXISTS=false" in rows
+          candidates = [r[2] for r in issuers if any(t in r[2].casefold() for t in ("aaa certificate services", "emsign ecc root ca - g3", "emudhra"))]
+          summary = {"image": (p / "image-ref.txt").read_text().strip(), "inventory_sha256": hashlib.sha256(raw).hexdigest(), "issuer_count": len(issuers), "subject_name_matches": candidates, "advisory": "RHSA-2026:88459", "scope": "UPSTREAM_DEFAULT_JVM_ONLY", "cve_disposition": "UNRESOLVED", "release": "HOLD", "authorization": "DENY"}
+          (p / "trust-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          PY
+      - name: Preserve trust evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-java-trust-resolution-016
+          path: trust-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  guava-acquisition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    steps:
+      - name: Acquire JRE candidate from two Maven Central endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p guava-evidence guava-private
+          path=com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre
+          for host in repo.maven.apache.org repo1.maven.org; do
+            name="guava-private/$host.jar"
+            status="$(curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 10000000 --output "$name" --write-out '%{http_code}' "https://$host/maven2/$path.jar")"
+            test "$status" = 200
+          done
+          cmp guava-private/repo.maven.apache.org.jar guava-private/repo1.maven.org.jar
+          for ext in pom jar.asc; do
+            status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 1000000 --output "guava-evidence/upstream.$ext" --write-out '%{http_code}' "https://repo.maven.apache.org/maven2/$path.$ext")"
+            test "$status" = 200
+          done
+          sha256sum guava-private/*.jar guava-evidence/upstream.* > guava-evidence/acquisition-sha256.txt
+      - name: Read original JRE library from pinned image without running it
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$KEYCLOAK_REF"
+          cid="$(docker create --platform linux/amd64 "$KEYCLOAK_REF")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar" guava-private/original.jar
+          docker cp "$cid:/opt/keycloak/lib/lib/main" guava-private/original-libs
+          find guava-private/original-libs -maxdepth 1 -name '*failureaccess*.jar' -printf '%f\n' > guava-evidence/original-failureaccess.txt
+          sha256sum guava-private/original.jar > guava-evidence/original-sha256.txt
+      - name: Compare JAR identities and class inventories without executing candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          def inspect(path, version):
+              with zipfile.ZipFile(path) as z:
+                  names = z.namelist()
+                  assert len(names) == len(set(names)) and len(names) < 20000
+                  assert sum(i.file_size for i in z.infolist()) < 100_000_000
+                  assert all(not n.startswith("/") and ".." not in n.split("/") and "\\" not in n for n in names)
+                  props = z.read("META-INF/maven/com.google.guava/guava/pom.properties").decode()
+                  assert "version=" + version in props.splitlines()
+                  assert "groupId=com.google.guava" in props.splitlines()
+                  assert "artifactId=guava" in props.splitlines()
+                  classes = {n for n in names if n.endswith(".class")}
+                  assert classes
+                  return hashlib.sha256(path.read_bytes()).hexdigest(), classes
+          old, old_classes = inspect(Path("guava-private/original.jar"), "33.6.0-jre")
+          new, new_classes = inspect(Path("guava-private/repo.maven.apache.org.jar"), "33.7.2-jre")
+          summary = {"coordinate": "com.google.guava:guava:33.7.2-jre", "upstream_image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51", "original_sha256": old, "candidate_sha256": new, "original_class_count": len(old_classes), "candidate_class_count": len(new_classes), "removed_class_paths": sorted(old_classes-new_classes), "added_class_paths": sorted(new_classes-old_classes), "maven_endpoint_bytes_equal": True, "publisher_signature_verified": False, "installed": False, "binary_compatibility_verified": False, "release": "HOLD", "authorization": "DENY"}
+          Path("guava-evidence/summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          PY
+      - name: Preserve acquisition evidence without redistributing JARs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-guava-resolution-016
+          path: guava-evidence/
+          if-no-files-found: error
+          retention-days: 30
