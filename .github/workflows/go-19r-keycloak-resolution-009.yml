@@ -1,0 +1,171 @@
+name: GO-19R Resolution 009 vendor patch discovery
+
+on:
+  push:
+    branches: [candidate/go13-resolution-009-vendor-patch]
+    paths: [.github/workflows/go-19r-keycloak-resolution-009.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan-keycloak-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolve official tag to immutable Linux amd64 manifest
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-out
+          image=quay.io/keycloak/keycloak:26.8.2
+          docker buildx imagetools inspect --raw "$image" > evidence-out/index.json
+          python3 - <<'PY'
+          import json, re, os, hashlib
+          from pathlib import Path
+          raw = Path("evidence-out/index.json").read_bytes()
+          index = json.loads(raw)
+          hits = [m for m in index["manifests"] if m.get("platform", {}).get("os") == "linux" and m.get("platform", {}).get("architecture") == "amd64"]
+          if len(hits) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", hits[0]["digest"]):
+              raise SystemExit("ambiguous or invalid amd64 manifest")
+          digest = hits[0]["digest"]
+          ref = "quay.io/keycloak/keycloak@" + digest
+          Path("evidence-out/resolved-ref.txt").write_text(ref + "\n")
+          Path("evidence-out/index-sha256.txt").write_text(hashlib.sha256(raw).hexdigest() + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("ref=" + ref + "\n")
+          PY
+      - name: Scan immutable candidate with all vulnerability severities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          scan-type: image
+          image-ref: ${{ steps.resolve.outputs.ref }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: evidence-out/trivy-candidate.json
+          exit-code: "0"
+          version: v0.76.0
+          cache: false
+      - name: Validate report binding and record all blocking findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root = Path("evidence-out")
+          ref = (root / "resolved-ref.txt").read_text().strip()
+          raw = (root / "trivy-candidate.json").read_bytes()
+          def unique(pairs):
+              result = {}
+              for k, v in pairs:
+                  if k in result:
+                      raise ValueError("duplicate key")
+                  result[k] = v
+              return result
+          d = json.loads(raw, object_pairs_hook=unique)
+          m = d["Metadata"]
+          assert ref in m["RepoDigests"] or m.get("Reference") == ref
+          assert m["ImageConfig"]["architecture"] == "amd64" and m["ImageConfig"]["os"] == "linux"
+          results = d["Results"]
+          assert isinstance(results, list) and {"os-pkgs", "lang-pkgs"} <= {r["Class"] for r in results}
+          counts = dict.fromkeys(("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"), 0)
+          blockers = []
+          for result in results:
+              for v in result.get("Vulnerabilities") or []:
+                  s = v.get("Severity", "UNKNOWN")
+                  assert s in counts
+                  counts[s] += 1
+                  if s in ("UNKNOWN", "HIGH", "CRITICAL"):
+                      blockers.append({k: v.get(k) for k in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion", "Severity")})
+          summary = {"image": ref, "report_sha256": hashlib.sha256(raw).hexdigest(), "severity_counts": counts, "blocking_findings": blockers, "authorization": "DENY", "release": "HOLD"}
+          (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("blocking_findings=" + str(len(blockers)))
+          print("release=HOLD")
+          PY
+      - name: Record scanner version and database metadata
+        if: always()
+        run: |
+          mkdir -p evidence-out
+          trivy --version > evidence-out/trivy-version.txt
+      - name: Preserve candidate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-keycloak-resolution-009
+          path: evidence-out/
+          if-no-files-found: error
+          retention-days: 30
+
+  vendor-package-discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve official UBI 9 image to Linux amd64 digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p vendor-evidence
+          docker buildx imagetools inspect --raw registry.access.redhat.com/ubi9/ubi:latest > vendor-evidence/ubi-index.json
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          root = Path("vendor-evidence")
+          index = json.loads((root / "ubi-index.json").read_bytes())
+          hits = [m for m in index["manifests"] if m.get("platform", {}).get("os") == "linux" and m.get("platform", {}).get("architecture") == "amd64"]
+          if len(hits) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", hits[0]["digest"]):
+              raise SystemExit("ambiguous or invalid UBI amd64 manifest")
+          (root / "ubi-ref.txt").write_text("registry.access.redhat.com/ubi9/ubi@" + hits[0]["digest"] + "\n")
+          PY
+      - name: Query vendor repositories without installing or upgrading packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="$(cat vendor-evidence/ubi-ref.txt)"
+          [[ "$ref" =~ ^registry\.access\.redhat\.com/ubi9/ubi@sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform linux/amd64 "$ref"
+          docker image inspect "$ref" > vendor-evidence/ubi-image-inspect.json
+          docker run --rm --platform linux/amd64 --entrypoint /bin/bash "$ref" -c 'set -euo pipefail; cat /etc/os-release; dnf -q --disablerepo="*" --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms repolist --enabled' > vendor-evidence/repositories.txt
+          docker run --rm --platform linux/amd64 --entrypoint /bin/bash "$ref" -c 'set -euo pipefail; dnf -q --refresh --disablerepo="*" --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms repoquery --available --arch=x86_64 --qf "%{name}|%{epoch}|%{version}|%{release}|%{arch}|%{repoid}" glibc glibc-common glibc-langpack-en' > vendor-evidence/rpm-candidates.txt
+      - name: Check exact advisory package availability without authorizing upgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          root = Path("vendor-evidence")
+          raw = (root / "rpm-candidates.txt").read_bytes()
+          expected = {"glibc", "glibc-common", "glibc-langpack-en"}
+          repos = {"ubi-9-baseos-rpms", "ubi-9-appstream-rpms"}
+          matches = {name: [] for name in sorted(expected)}
+          for line in raw.decode("utf-8").splitlines():
+              if not line.strip():
+                  continue
+              fields = line.split("|")
+              if len(fields) != 6:
+                  raise SystemExit("unexpected repository query output")
+              name, epoch, version, release, arch, repo = fields
+              if name not in expected or arch != "x86_64" or repo not in repos:
+                  raise SystemExit("unexpected package or repository")
+              if epoch in ("0", "(none)") and version == "2.34" and release == "290.el9_9.2":
+                  matches[name].append(line)
+          summary = {"advisory": "RHSA-2026:110819", "cve": "CVE-2026-136270", "ubi_ref": (root / "ubi-ref.txt").read_text().strip(), "query_sha256": hashlib.sha256(raw).hexdigest(), "exact_advisory_matches": matches, "all_three_exact_versions_listed": all(matches.values()), "installed": False, "signature_verified": False, "authorization": "DENY", "release": "HOLD"}
+          (root / "vendor-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("all_three_exact_versions_listed=" + str(all(matches.values())))
+          PY
+      - name: Preserve vendor evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-vendor-resolution-009
+          path: vendor-evidence/
+          if-no-files-found: error
+          retention-days: 30
