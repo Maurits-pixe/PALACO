@@ -103,6 +103,87 @@ jobs:
           summary = {"image": (p / "image-ref.txt").read_text().strip(), "inventory_sha256": hashlib.sha256(raw).hexdigest(), "issuer_count": len(issuers), "subject_name_matches": candidates, "advisory": "RHSA-2026:88459", "scope": "UPSTREAM_DEFAULT_JVM_ONLY", "cve_disposition": "UNRESOLVED", "release": "HOLD", "authorization": "DENY"}
           (p / "trust-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           PY
+      - name: Remove exact listed root from disposable truststore copy and test effective issuers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p root-probe root-output
+          chmod 0777 root-output
+          cat > root-probe/RootCopyProbe.java <<'EOF'
+          import java.nio.file.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+          import javax.net.ssl.*;
+          public final class RootCopyProbe {
+            static String fingerprint(java.security.cert.Certificate c) throws Exception {
+              return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(c.getEncoded()));
+            }
+            static Set<String> issuers(KeyStore store) throws Exception {
+              TrustManagerFactory f=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+              f.init(store);
+              Set<String> s=new TreeSet<>();
+              int managers=0;
+              for (TrustManager tm:f.getTrustManagers()) if(tm instanceof X509TrustManager) {
+                managers++;
+                for(X509Certificate c:((X509TrustManager)tm).getAcceptedIssuers()) s.add(fingerprint(c));
+              }
+              if(managers!=1 || s.isEmpty()) throw new IllegalStateException("invalid trust manager inventory");
+              return s;
+            }
+            public static void main(String[] args) throws Exception {
+              Path original=Paths.get(System.getProperty("java.home"),"lib","security","cacerts").toRealPath();
+              Path output=Paths.get("/out/cacerts");
+              String target="40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367";
+              Set<String> forbidden=Set.of(target,"1aa0c2709e831bd6e3b5129a00ba41f7eeef020872f1e6504bf0f6c3f24f3af3","86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b","d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4");
+              Set<String> before=issuers(null);
+              char[] password="changeit".toCharArray();
+              KeyStore store=KeyStore.getInstance(original.toFile(),password);
+              if(!before.equals(issuers(store)) || before.size()!=118 || !before.contains(target)) throw new IllegalStateException("baseline mismatch");
+              Set<String> present=new HashSet<>(before); present.retainAll(forbidden);
+              if(!present.equals(Set.of(target))) throw new IllegalStateException("unexpected affected root set");
+              List<String> aliases=new ArrayList<>();
+              for(String alias:Collections.list(store.aliases())) {
+                if(!store.isCertificateEntry(alias)) throw new IllegalStateException("unexpected non-certificate entry");
+                if(fingerprint(store.getCertificate(alias)).equals(target)) aliases.add(alias);
+              }
+              if(aliases.size()!=1) throw new IllegalStateException("expected exactly one target alias");
+              for(String alias:aliases) store.deleteEntry(alias);
+              try(var out=Files.newOutputStream(output,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {store.store(out,password);}
+              KeyStore copy=KeyStore.getInstance(output.toFile(),password);
+              Set<String> after=issuers(copy);
+              Set<String> expected=new TreeSet<>(before); expected.remove(target);
+              if(!after.equals(expected) || !Collections.disjoint(after,forbidden)) throw new IllegalStateException("unexpected trust delta");
+              System.setProperty("javax.net.ssl.trustStore",output.toString());
+              System.setProperty("javax.net.ssl.trustStorePassword","changeit");
+              if(!issuers(null).equals(after)) throw new IllegalStateException("explicit JSSE store mismatch");
+              for(String fp:before) System.out.println("BEFORE\t"+fp);
+              for(String fp:after) System.out.println("AFTER\t"+fp);
+              System.out.println("ROOT_COPY_PROBE=PASS");
+            }
+          }
+          EOF
+          # HexFormat requires Java 17; execute with the immutable Java 21 image.
+          javac --release 17 -d root-probe root-probe/RootCopyProbe.java
+          chmod -R a+rX root-probe
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/root-probe:/probe:ro" -v "$PWD/root-output:/out:rw" --entrypoint java "$KEYCLOAK_REF" -cp /probe RootCopyProbe > trust-evidence/root-copy-probe.txt
+          sha256sum root-output/cacerts > trust-evidence/root-copy-sha256.txt
+          cp root-probe/RootCopyProbe.java trust-evidence/
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("trust-evidence")
+          raw=(p/"root-copy-probe.txt").read_bytes()
+          rows=raw.decode().splitlines()
+          before=[s.split("\t")[1] for s in rows if s.startswith("BEFORE\t")]
+          after=[s.split("\t")[1] for s in rows if s.startswith("AFTER\t")]
+          baseline=[s.split("\t",2)[1] for s in (p/"trust-inventory.txt").read_text().splitlines() if s.startswith("ISSUER\t")]
+          target="40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367"
+          assert len(before)==len(set(before))==118 and len(after)==len(set(after))==117
+          assert set(before)==set(baseline) and set(after)==set(before)-{target}
+          assert rows.count("ROOT_COPY_PROBE=PASS")==1
+          (p/"root-copy-summary.json").write_text(json.dumps({"before":118,"after":117,"removed_sha256":target,"probe_sha256":hashlib.sha256(raw).hexdigest(),"scope":"DISPOSABLE_EXPLICIT_JVM_STORE_ONLY","upstream_modified":False,"cve_disposition":"UNRESOLVED","release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
       - name: Preserve trust evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -303,6 +384,98 @@ jobs:
           summary = {"original_sha256": pins[0], "candidate_sha256": pins[1], "original_classes_examined":len(old), "candidate_classes_examined":len(new), "original_visible_classes":len(visible), "removed_visible_classes":removed, "changed_declarations":changed, "missing_or_changed_visible_members":missing, "scope":"CONSERVATIVE_STATIC_API_ONLY", "binary_compatibility_verified":False, "candidate_executed":False, "installed":False, "release":"HOLD", "authorization":"DENY"}
           (p / "api-comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
           print("static review findings:", len(removed), len(changed), len(missing))
+          PY
+      - name: Probe public JVM member resolution with unchanged dependency classpath
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p linkage-probe linkage-libs
+          python3 - <<'PY'
+          import json,re,hashlib,shutil
+          from pathlib import Path
+          p=Path("guava-evidence")
+          d=json.loads((p/"api-comparison.json").read_text())
+          requests=[]
+          for owner, members in sorted(d["missing_or_changed_visible_members"].items()):
+              for declaration, descriptor in members:
+                  assert declaration.startswith("public ") and "(" in declaration and descriptor.startswith("(")
+                  name=declaration.split("(",1)[0].split()[-1]
+                  kind="CONSTRUCTOR" if name==owner else ("STATIC" if "static" in declaration.split("(",1)[0].split() else "VIRTUAL")
+                  if kind=="CONSTRUCTOR": name="<init>"
+                  assert re.fullmatch(r"[A-Za-z0-9_.$]+|<init>",name)
+                  requests.append((owner,kind,name,descriptor))
+          assert len(requests)==len(set(requests))==168
+          (p/"linkage-requests.tsv").write_text("".join("\t".join(r)+"\n" for r in requests))
+          jars=sorted(Path("guava-private/original-libs").glob("*.jar"))
+          old=[j for j in jars if j.name=="com.google.guava.guava-33.6.0-jre.jar"]
+          assert len(old)==1 and hashlib.sha256(old[0].read_bytes()).hexdigest()==d["original_sha256"]
+          assert not any("com.google.guava.guava-" in j.name for j in jars if j not in old)
+          for j in jars:
+              if j not in old: shutil.copyfile(j,Path("linkage-libs")/j.name)
+          shutil.copyfile("guava-private/original.jar","linkage-probe/original.jar")
+          shutil.copyfile("guava-private/repo.maven.apache.org.jar","linkage-probe/candidate.jar")
+          assert hashlib.sha256(Path("linkage-probe/candidate.jar").read_bytes()).hexdigest()==d["candidate_sha256"]
+          shutil.copyfile(p/"linkage-requests.tsv","linkage-probe/requests.tsv")
+          PY
+          cat > linkage-probe/LinkageProbe.java <<'EOF'
+          import java.lang.invoke.*;
+          import java.net.*;
+          import java.nio.file.*;
+          import java.util.*;
+          public final class LinkageProbe {
+            public static void main(String[] args) throws Exception {
+              List<URL> urls=new ArrayList<>();
+              urls.add(Path.of(args[0]).toUri().toURL());
+              try(var paths=Files.list(Path.of("/libs"))) {
+                for(Path p:paths.sorted().toList()) urls.add(p.toUri().toURL());
+              }
+              try(URLClassLoader loader=new URLClassLoader(urls.toArray(URL[]::new),ClassLoader.getPlatformClassLoader())) {
+                int i=0;
+                for(String row:Files.readAllLines(Path.of("/probe/requests.tsv"))) {
+                  String[] a=row.split("\t",-1);
+                  if(a.length!=4) throw new IllegalArgumentException("bad request");
+                  String status;
+                  try {
+                    Class<?> owner=Class.forName(a[0],false,loader);
+                    if(owner.getClassLoader()!=loader || !owner.getProtectionDomain().getCodeSource().getLocation().equals(urls.get(0))) throw new IllegalStateException("owner not from exact selected JAR");
+                    MethodType type=MethodType.fromMethodDescriptorString(a[3],loader);
+                    MethodHandles.Lookup lookup=MethodHandles.publicLookup();
+                    switch(a[1]) {
+                      case "CONSTRUCTOR": lookup.findConstructor(owner,type); break;
+                      case "STATIC": lookup.findStatic(owner,a[2],type); break;
+                      case "VIRTUAL": lookup.findVirtual(owner,a[2],type); break;
+                      default: throw new IllegalArgumentException("bad kind");
+                    }
+                    status="RESOLVED";
+                  } catch(NoSuchMethodException e) {status="NO_SUCH_METHOD";}
+                    catch(IllegalAccessException e) {status="ACCESS_DENIED";}
+                    catch(ClassNotFoundException e) {status="CLASS_NOT_FOUND";}
+                    catch(LinkageError e) {status="LINKAGE_ERROR:"+e.getClass().getSimpleName();}
+                  System.out.println((i++)+"\t"+status);
+                }
+              }
+            }
+          }
+          EOF
+          javac --release 17 -d linkage-probe linkage-probe/LinkageProbe.java
+          chmod -R a+rX linkage-probe linkage-libs
+          for variant in original candidate; do
+            docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/linkage-probe:/probe:ro" -v "$PWD/linkage-libs:/libs:ro" --entrypoint java "$KEYCLOAK_REF" -cp /probe LinkageProbe "/probe/$variant.jar" > "guava-evidence/linkage-$variant.tsv"
+          done
+          cp linkage-probe/LinkageProbe.java guava-evidence/
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("guava-evidence")
+          req=(p/"linkage-requests.tsv").read_text().splitlines()
+          def read(v):
+              rows=[r.split("\t") for r in (p/f"linkage-{v}.tsv").read_text().splitlines()]
+              assert len(rows)==len(req) and all(len(r)==2 and r[0]==str(i) for i,r in enumerate(rows))
+              return [r[1] for r in rows]
+          a,b=read("original"),read("candidate")
+          regressions=[{"request":r,"original":x,"candidate":y} for r,x,y in zip(req,a,b) if x=="RESOLVED" and y!="RESOLVED"]
+          unresolved=[{"request":r,"original":x,"candidate":y} for r,x,y in zip(req,a,b) if x!="RESOLVED"]
+          (p/"linkage-summary.json").write_text(json.dumps({"requests":len(req),"original_resolved":a.count("RESOLVED"),"candidate_resolved":b.count("RESOLVED"),"candidate_regressions":regressions,"baseline_unresolved":unresolved,"scope":"PUBLIC_METHOD_HANDLE_LOOKUP_ONLY","methods_invoked":False,"binary_compatibility_verified":False,"installed":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
           PY
       - name: Preserve acquisition evidence without redistributing JARs
         if: always()
