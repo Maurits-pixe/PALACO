@@ -434,7 +434,98 @@ jobs:
           assert a["Id"]!=b["Id"] and a["Config"]["User"]=="1000"
           assert b["RootFS"]["Layers"][:len(a["RootFS"]["Layers"])]==a["RootFS"]["Layers"]
           PY
-      - name: Reconcile overlay against reference filesystem before execution
+      - name: Reconcile initial overlay and generate exact digest-bound stale build-ID removal
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in reference integrated; do
+            if test "$variant" = reference; then image=palaco-go19r-reference:026; else image=palaco-go19r-integrated:026; fi
+            cid="$(docker create --network none --entrypoint /bin/true "$image")"
+            docker export "$cid" --output "runtime-context/$variant.tar"
+            docker rm "$cid"
+          done
+          python3 - <<'PY'
+          import hashlib,json,tarfile
+          from pathlib import Path,PurePosixPath
+          p=Path("probe-evidence")
+          excluded={"etc/hostname","etc/hosts","etc/resolv.conf",".dockerenv"}
+          def inventory(v):
+              entries={}
+              with tarfile.open(f"runtime-context/{v}.tar","r|") as t:
+                  for m in t:
+                      name=PurePosixPath(m.name).as_posix()
+                      if name=="." or name in excluded: continue
+                      assert not name.startswith("/") and ".." not in PurePosixPath(name).parts and name not in entries
+                      item={"type":m.type.decode("ascii"),"mode":m.mode,"uid":m.uid,"gid":m.gid}
+                      if m.isfile():
+                          h=hashlib.sha256()
+                          with t.extractfile(m) as stream:
+                              for data in iter(lambda:stream.read(1024*1024),b""): h.update(data)
+                          item.update(size=m.size,sha256=h.hexdigest())
+                      elif m.issym() or m.islnk(): item["link"]=m.linkname
+                      elif m.ischr() or m.isblk(): item.update(major=m.devmajor,minor=m.devminor)
+                      entries[name]=item
+              return entries
+          a,b=inventory("reference"),inventory("integrated")
+          missing=sorted(set(a)-set(b)); extra=sorted(set(b)-set(a)); changed=sorted(k for k in set(a)&set(b) if a[k]!=b[k])
+          for v,d in (("reference",a),("integrated",b)):
+              (p/f"{v}-filesystem.json").write_text(json.dumps(d,sort_keys=True)+"\n")
+          summary={"reference_entries":len(a),"integrated_entries":len(b),"missing":missing,"extra":extra,"changed":changed,"excluded_docker_generated_paths":sorted(excluded),"scope":"TAR_VISIBLE_CONTENT_TYPE_MODE_UID_GID_LINK_TARGET","xattrs_verified":False}
+          (p/"filesystem-reconciliation.json").write_text(json.dumps(summary,indent=2)+"\n")
+          import re, shlex
+          from collections import Counter
+          assert a and not missing and not changed
+          stale={k:b[k] for k in extra}
+          raw=json.dumps(stale,sort_keys=True,separators=(",",":")).encode()
+          assert hashlib.sha256(raw).hexdigest()=="a083110c3d93ebd9edb8fd4bbf3706ea203859904c7c49e416c80e84008c4dd0"
+          assert Counter(v["type"] for v in stale.values())=={"2":42,"5":24}
+          commands=["set -euo pipefail"]
+          for k,v in sorted(stale.items()):
+              assert re.fullmatch(r"usr/lib/\.build-id/[0-9a-f]{2}(?:/[0-9a-f]{38}(?:\.[0-9]+)?)?",k)
+              assert v["uid"]==v["gid"]==0
+              path="/"+k
+              q=shlex.quote(path)
+              if v["type"]=="2":
+                  assert "/" in k.removeprefix("usr/lib/.build-id/") and v["mode"]==511
+                  commands.extend(["test -L "+q,"test \"$(readlink -- "+q+")\" = "+shlex.quote(v["link"]),"rm -- "+q])
+              else:
+                  assert "/" not in k.removeprefix("usr/lib/.build-id/") and v["mode"]==493
+                  assert all(n in stale for n in b if n.startswith(k+"/"))
+          for k,v in sorted(stale.items(),reverse=True):
+              if v["type"]=="5":
+                  q=shlex.quote("/"+k)
+                  commands.extend(["test -d "+q,"test ! -L "+q,"rmdir -- "+q])
+          # Require every ancestor to be an actual directory before touching a descendant.
+          for k in sorted({str(PurePosixPath(k).parent) for k in stale}|{"usr","usr/lib","usr/lib/.build-id"}):
+              q=shlex.quote("/"+k)
+              commands.insert(1,"test -d "+q+" && test ! -L "+q)
+          (p/"stale-build-id-plan.json").write_text(json.dumps(stale,indent=2,sort_keys=True)+"\n")
+          (p/"pre-cleanup-filesystem-reconciliation.json").write_text(json.dumps(summary,indent=2)+"\n")
+          (p/"pre-cleanup-integrated-filesystem.json").write_text(json.dumps(b,sort_keys=True)+"\n")
+          dockerfile="FROM palaco-go19r-integrated:026\nUSER 0\nRUN "+json.dumps(["/bin/bash","-c","\n".join(commands)])+"\nUSER 1000\n"
+          Path("runtime-context/Dockerfile.cleanup").write_text(dockerfile)
+          (p/"cleanup-Dockerfile.txt").write_text(dockerfile)
+          PY
+      - name: Build exact stale-build-ID cleanup layer and verify runtime config
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker image inspect palaco-go19r-integrated:026 > probe-evidence/pre-cleanup-inspect.json
+          docker build --platform linux/amd64 --network none -f runtime-context/Dockerfile.cleanup -t palaco-go19r-integrated:027 runtime-context > probe-evidence/cleanup-build.txt 2>&1
+          docker tag palaco-go19r-integrated:027 palaco-go19r-integrated:026
+          docker image inspect palaco-go19r-integrated:026 > probe-evidence/integrated-inspect.json
+          docker image inspect --format '{{.Id}}' palaco-go19r-integrated:026 > probe-evidence/integrated-id.txt
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("probe-evidence")
+          a,b,c=[json.loads((p/f"{v}-inspect.json").read_text())[0] for v in ("upstream","pre-cleanup","integrated")]
+          for k in ("User","Entrypoint","Cmd","Env","WorkingDir","ExposedPorts","Volumes","Healthcheck","StopSignal"):
+              assert a["Config"].get(k)==b["Config"].get(k)==c["Config"].get(k),k
+          assert c["Config"]["User"]=="1000" and c["Id"]!=b["Id"]
+          assert c["RootFS"]["Layers"][:-1]==b["RootFS"]["Layers"]
+          PY
+      - name: Reconcile cleaned candidate against reference filesystem before execution
         shell: bash
         run: |
           set -euo pipefail
