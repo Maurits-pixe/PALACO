@@ -24,14 +24,16 @@ jobs:
           printf '%s\n' "$KEYCLOAK_REF" > trust-evidence/image-ref.txt
           docker pull --platform linux/amd64 "$KEYCLOAK_REF"
           docker image inspect "$KEYCLOAK_REF" > trust-evidence/image-inspect.json
-          cid="$(docker create --platform linux/amd64 "$KEYCLOAK_REF")"
-          trap 'docker rm "$cid" >/dev/null' EXIT
-          mkdir -p java-probe/root/var/lib java-probe/root/usr/lib/sysimage
-          # Copy only the RPM database, not binaries from the upstream image.
-          docker cp "$cid:/usr/lib/sysimage/rpm" java-probe/root/usr/lib/sysimage/rpm
-          ubi=registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
-          docker pull --platform linux/amd64 "$ubi"
-          docker run --rm --network none --read-only --platform linux/amd64 --entrypoint /bin/bash -v "$PWD/java-probe/root:/target:ro" "$ubi" -c 'set -euo pipefail; rpm --root /target --dbpath /usr/lib/sysimage/rpm -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\n" ca-certificates java-21-openjdk-headless' > trust-evidence/packages.txt
+          # Reuse the full-root COPY method proven by Resolution 012; no assumed RPM DB path.
+          mkdir -p rpm-helper
+          cat > rpm-helper/Dockerfile <<'EOF'
+          FROM quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51 AS upstream
+          FROM registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
+          USER 0
+          COPY --from=upstream / /target/
+          EOF
+          docker build --platform linux/amd64 --network none -t palaco-go19r-trust-rpm:018 rpm-helper > trust-evidence/helper-build.txt 2>&1
+          docker run --rm --network none --platform linux/amd64 --entrypoint /bin/bash palaco-go19r-trust-rpm:018 -c 'set -euo pipefail; rpm --root /target -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\n" ca-certificates java-21-openjdk-headless' > trust-evidence/packages.txt
           docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$KEYCLOAK_REF" -c 'set -euo pipefail; command -v java; java -version; readlink -f "$(command -v java)"' >> trust-evidence/packages.txt 2>&1
           grep -Fx 'ca-certificates|0|2026.2.92_v9.0.319|90.3.el9_8|noarch' trust-evidence/packages.txt
       - name: Compile trusted local Java trust-manager inventory probe
@@ -160,13 +162,33 @@ jobs:
           i = pubs[0]
           assert rows[i+1][0] == "fpr" and rows[i+1][9] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
           PY
-          gpg --batch --import guava-evidence/signer.asc
+          # Keep the first key response as evidence. Fetch the complete certificate
+          # from a second keyserver; match the already-pinned primary fingerprint.
+          # Do not use gpgv: it does not check key expiry or revocation.
+          url="https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$fpr"
+          printf '%s\n' "$url" > guava-evidence/full-signer-source.txt
+          status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 1000000 --output guava-evidence/full-signer.asc --write-out '%{http_code}' "$url")"
+          test "$status" = 200
+          gpg --batch --with-colons --show-keys --fingerprint guava-evidence/full-signer.asc > guava-evidence/full-signer-fingerprint.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split(":") for r in Path("guava-evidence/full-signer-fingerprint.txt").read_text().splitlines()]
+          pubs = [i for i,r in enumerate(rows) if r[0] == "pub"]
+          assert len(pubs) == 1
+          i = pubs[0]
+          assert rows[i+1][0] == "fpr" and rows[i+1][9] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          assert any(r[0] == "uid" and r[1] not in {"r", "e", "d", "i"} for r in rows)
+          PY
+          gpg --batch --import guava-evidence/full-signer.asc > guava-evidence/key-import.txt 2>&1
+          gpg --batch --with-colons --list-keys "$fpr" > guava-evidence/imported-signer.txt
           gpg --batch --no-auto-key-retrieve --status-fd 1 --verify guava-evidence/upstream.jar.asc guava-private/repo.maven.apache.org.jar > guava-evidence/signature-status.txt 2>guava-evidence/signature-log.txt
           python3 - <<'PY'
           from pathlib import Path
           rows = [r.split() for r in Path("guava-evidence/signature-status.txt").read_text().splitlines() if r.startswith("[GNUPG:] ")]
           valid = [r for r in rows if r[1] == "VALIDSIG"]
-          assert len(valid) == 1 and valid[0][2] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          assert len(valid) == 1 and len(valid[0]) >= 11 and valid[0][2] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          assert valid[0][9] in {"8", "9", "10"}
+          assert sum(r[1] == "GOODSIG" for r in rows) == 1
           assert not any(r[1] in {"BADSIG","ERRSIG","EXPSIG","EXPKEYSIG","REVKEYSIG","KEYEXPIRED","SIGEXPIRED","NO_PUBKEY"} for r in rows)
           PY
           printf '%s\n' 'PINNED_SIGNER_SIGNATURE=PASS' > guava-evidence/signature-result.txt
