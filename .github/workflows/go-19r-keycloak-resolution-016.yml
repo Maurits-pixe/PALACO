@@ -485,6 +485,7 @@ jobs:
           trap 'docker rm "$cid" >/dev/null' EXIT
           mkdir -p consumer-private
           docker cp "$cid:/opt/keycloak" consumer-private/keycloak
+          docker export "$cid" --output consumer-private/upstream-root.tar
           python3 - <<'PY'
           import hashlib, json, struct, zipfile, re
           from pathlib import Path
@@ -539,7 +540,43 @@ jobs:
           root=Path("consumer-private/keycloak")
           assert root.is_dir()
           jars=sorted(root.rglob("*.jar"))
-          assert len(jars)>500
+          # Compare the copied tree against an independently enumerated container export.
+          # Count physical files, not scanner package identities.
+          import tarfile
+          from pathlib import PurePosixPath
+          exported={}
+          with tarfile.open("consumer-private/upstream-root.tar","r|") as archive:
+              for item in archive:
+                  parts=PurePosixPath(item.name).parts
+                  if parts[:2]!=("opt","keycloak") or len(parts)<3: continue
+                  rel=PurePosixPath(*parts[2:]).as_posix()
+                  if ".." in parts or rel.startswith("/"): raise ValueError("unsafe export path")
+                  if not rel.endswith((".jar",".class")): continue
+                  if not item.isfile(): raise ValueError("nonregular Java archive/class: "+rel)
+                  if rel in exported: raise ValueError("duplicate export path: "+rel)
+                  limit=500_000_000 if rel.endswith(".jar") else 20_000_000
+                  if item.size<1 or item.size>limit: raise ValueError("invalid export entry size: "+rel)
+                  h=hashlib.sha256()
+                  with archive.extractfile(item) as source:
+                      for chunk in iter(lambda:source.read(1024*1024),b""): h.update(chunk)
+                  exported[rel]={"size":item.size,"sha256":h.hexdigest()}
+          copied={}
+          for item in sorted([*jars,*root.rglob("*.class")]):
+              rel=item.relative_to(root).as_posix()
+              if item.is_symlink() or not item.is_file(): raise ValueError("nonregular copied entry: "+rel)
+              if rel in copied: raise ValueError("duplicate copied path: "+rel)
+              h=hashlib.sha256()
+              with item.open("rb") as source:
+                  for chunk in iter(lambda:source.read(1024*1024),b""): h.update(chunk)
+              copied[rel]={"size":item.stat().st_size,"sha256":h.hexdigest()}
+          missing=sorted(set(exported)-set(copied))
+          extra=sorted(set(copied)-set(exported))
+          changed=sorted(k for k in set(exported)&set(copied) if exported[k]!=copied[k])
+          report={"scope":"OPT_KEYCLOAK_REGULAR_JAR_AND_CLASS_FILES","export_entries":len(exported),"copy_entries":len(copied),"missing":missing,"extra":extra,"changed":changed,"export_inventory":exported,"copy_inventory":copied}
+          (p/"consumer-filesystem-reconciliation.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          if not jars or missing or extra or changed: raise ValueError("incomplete or inconsistent Java inventory")
+          if not any(j.name.startswith("org.keycloak.") for j in jars): raise ValueError("missing Keycloak library identity")
+          print("reconciled physical jars:",len(jars),"loose classes:",len(copied)-len(jars))
           originals=[j for j in jars if j.name=="com.google.guava.guava-33.6.0-jre.jar"]
           assert len(originals)==1
           assert hashlib.sha256(originals[0].read_bytes()).hexdigest()==json.loads((p/"api-comparison.json").read_text())["original_sha256"]
