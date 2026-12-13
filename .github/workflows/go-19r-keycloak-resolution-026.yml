@@ -583,6 +583,70 @@ jobs:
           assert len(actual)==len(set(actual))==117 and set(actual)==set(expected)
           assert "EXPLICIT_TRUSTSTORE=UNSET" in lines and "JSSECACERTS_EXISTS=false" in lines
           PY
+      - name: Audit system TLS bundle and Java trust divergence without changing trust
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p system-trust-private
+          cid="$(docker create --network none --entrypoint /bin/true palaco-go19r-integrated:026)"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" system-trust-private/tls.pem
+          docker cp "$cid:/etc/pki/ca-trust/extracted/pem/directory-hash" system-trust-private/directory-hash
+          docker cp "$cid:/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt" system-trust-private/openssl.pem
+          python3 - <<'PY'
+          import hashlib,json,re,ssl,subprocess
+          from pathlib import Path
+          p=Path("probe-evidence")
+          t=Path("trust-evidence")
+          fs=json.loads((p/"integrated-filesystem.json").read_text())
+          pins={
+              "G1":"40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367",
+              "G2":"1aa0c2709e831bd6e3b5129a00ba41f7eeef020872f1e6504bf0f6c3f24f3af3",
+              "G3":"86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b",
+              "AAA":"d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4"}
+          root=Path("system-trust-private")
+          pem_prefix="etc/pki/ca-trust/extracted/pem/directory-hash/"
+          def bound(local,remote):
+              raw=local.read_bytes()
+              meta=fs[remote]
+              assert meta["type"]=="0" and len(raw)==meta["size"] and hashlib.sha256(raw).hexdigest()==meta["sha256"]
+              assert 0<len(raw)<5_000_000
+              return raw
+          def blocks(raw, label):
+              pattern=rb"-----BEGIN "+label+rb"-----\s+[A-Za-z0-9+/=\r\n]+-----END "+label+rb"-----"
+              found=re.findall(pattern,raw)
+              assert found and len(found)==raw.count(b"-----BEGIN "+label+b"-----")==raw.count(b"-----END "+label+b"-----")
+              return found
+          tls=bound(root/"tls.pem","etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem")
+          def normal_pem(raw):
+              return [hashlib.sha256(ssl.PEM_cert_to_DER_cert(x.decode("ascii"))).hexdigest() for x in blocks(raw,b"CERTIFICATE")]
+          tls_fps=normal_pem(tls)
+          assert len(tls_fps)==len(set(tls_fps))
+          directory={}
+          expected={k[len(pem_prefix):] for k,v in fs.items() if k.startswith(pem_prefix) and k.endswith(".pem") and v["type"]=="0"}
+          files={f.name for f in (root/"directory-hash").glob("*.pem") if not f.is_symlink() and f.is_file()}
+          assert files==expected and files
+          for name in sorted(files):
+              certs=normal_pem(bound(root/"directory-hash"/name,pem_prefix+name))
+              assert len(certs)==1
+              directory[name]=certs[0]
+          aux=bound(root/"openssl.pem","etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt")
+          # TRUSTED CERTIFICATE contains X509_AUX: hash only the DER certificate.
+          # Presence here alone is not proof of trust; retain purpose diagnostics.
+          aux_rows=[]
+          for block in blocks(aux,b"TRUSTED CERTIFICATE"):
+              cert=subprocess.run(["openssl","x509","-outform","DER"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout
+              fp=hashlib.sha256(cert).hexdigest()
+              if fp in pins.values():
+                  text=subprocess.run(["openssl","x509","-noout","-text"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout.decode()
+                  aux_rows.append({"fingerprint":fp,"openssl_text":text})
+          java=[r.split("\t",2)[1] for r in (t/"integrated-trust-inventory.txt").read_text().splitlines() if r.startswith("ISSUER\t")]
+          assert len(java)==len(set(java))==117 and not set(java)&set(pins.values())
+          out={"scope":"INTEGRATED_IMAGE_STANDARD_TLS_PEM_AND_JAVA_STORES","image_id":(p/"integrated-id.txt").read_text().strip(),"tls_pem_sha256":hashlib.sha256(tls).hexdigest(),"tls_pem_fingerprints":sorted(tls_fps),"directory_fingerprints":directory,"java_fingerprints":sorted(java),"openssl_aux_target_records":aux_rows,"target_fingerprints":pins,"tls_target_matches":sorted(set(tls_fps)&set(pins.values())),"directory_target_matches":sorted(set(directory.values())&set(pins.values())),"java_target_matches":[],"trust_store_modified":False,"cve_disposition":"UNRESOLVED","release":"HOLD","authorization":"DENY"}
+          (t/"system-trust-audit.json").write_text(json.dumps(out,indent=2,sort_keys=True)+"\n")
+          print("TLS PEM target matches:",out["tls_target_matches"])
+          print("Directory target matches:",out["directory_target_matches"])
+          PY
       - name: Compare isolated Keycloak startup and local OIDC discovery
         shell: bash
         run: |
