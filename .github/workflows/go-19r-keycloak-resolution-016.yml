@@ -195,7 +195,7 @@ jobs:
 
   guava-acquisition:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
     steps:
@@ -476,6 +476,107 @@ jobs:
           regressions=[{"request":r,"original":x,"candidate":y} for r,x,y in zip(req,a,b) if x=="RESOLVED" and y!="RESOLVED"]
           unresolved=[{"request":r,"original":x,"candidate":y} for r,x,y in zip(req,a,b) if x!="RESOLVED"]
           (p/"linkage-summary.json").write_text(json.dumps({"requests":len(req),"original_resolved":a.count("RESOLVED"),"candidate_resolved":b.count("RESOLVED"),"candidate_regressions":regressions,"baseline_unresolved":unresolved,"scope":"PUBLIC_METHOD_HANDLE_LOOKUP_ONLY","methods_invoked":False,"binary_compatibility_verified":False,"installed":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
+      - name: Inventory actual Keycloak constructor references without executing candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid="$(docker create --platform linux/amd64 "$KEYCLOAK_REF")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          mkdir -p consumer-private
+          docker cp "$cid:/opt/keycloak" consumer-private/keycloak
+          python3 - <<'PY'
+          import hashlib, json, struct, zipfile, re
+          from pathlib import Path
+          p=Path("guava-evidence")
+          summary=json.loads((p/"linkage-summary.json").read_text())
+          targets=set()
+          for row in summary["candidate_regressions"]:
+              owner,kind,name,desc=row["request"].split("\t")
+              assert kind=="CONSTRUCTOR" and name=="<init>" and row["original"]=="RESOLVED" and row["candidate"]=="ACCESS_DENIED"
+              targets.add((owner.replace(".","/"),name,desc))
+          assert len(targets)==12 and not summary["baseline_unresolved"]
+          # Decode only constant-pool structure, never load or invoke any class.
+          def parse(raw):
+              if len(raw)<10 or raw[:4]!=b"\xca\xfe\xba\xbe": raise ValueError("invalid class header")
+              pos=8
+              def take(n):
+                  nonlocal pos
+                  if pos+n>len(raw): raise ValueError("truncated class")
+                  v=raw[pos:pos+n]; pos+=n; return v
+              def u2(): return int.from_bytes(take(2),"big")
+              count=u2()
+              cp=[None]*count; i=1
+              while i<count:
+                  tag=take(1)[0]
+                  if tag==1: value=take(u2())
+                  elif tag in (3,4): value=take(4)
+                  elif tag in (5,6):
+                      value=take(8)
+                      if i+1>=count: raise ValueError("invalid wide constant")
+                      cp[i]=(tag,value); i+=2; continue
+                  elif tag in (7,8,16,19,20): value=u2()
+                  elif tag in (9,10,11,12,17,18): value=(u2(),u2())
+                  elif tag==15: value=(take(1)[0],u2())
+                  else: raise ValueError("unsupported constant pool tag")
+                  cp[i]=(tag,value); i+=1
+              def get(i,tag):
+                  if not 0<i<count or cp[i] is None or cp[i][0]!=tag: raise ValueError("invalid constant pool reference")
+                  return cp[i][1]
+              def text(i):
+                  # Target identities are ASCII. Preserve other modified UTF-8 bytes
+                  # losslessly with an escape representation rather than dropping them.
+                  return get(i,1).decode("ascii","backslashreplace")
+              def cls(i): return text(get(i,7))
+              flags=u2(); owner=cls(u2()); parent=u2(); parent=cls(parent) if parent else None
+              refs=set()
+              for entry in cp:
+                  if entry is not None and entry[0] in (10,11):
+                      c,nt=entry[1]; n,d=get(nt,12)
+                      ref=(cls(c),text(n),text(d))
+                      if ref in targets: refs.add(ref)
+              return owner,parent,sorted(refs)
+          root=Path("consumer-private/keycloak")
+          assert root.is_dir()
+          jars=sorted(root.rglob("*.jar"))
+          assert len(jars)>500
+          originals=[j for j in jars if j.name=="com.google.guava.guava-33.6.0-jre.jar"]
+          assert len(originals)==1
+          assert hashlib.sha256(originals[0].read_bytes()).hexdigest()==json.loads((p/"api-comparison.json").read_text())["original_sha256"]
+          inventory=[]; hits=[]; total=0; nested=[]
+          for jar in jars:
+              path=jar.relative_to(root).as_posix()
+              if jar in originals: continue
+              if jar.is_symlink() or jar.stat().st_size>500_000_000: raise ValueError("unsupported jar path/size")
+              digest=hashlib.sha256(jar.read_bytes()).hexdigest()
+              with zipfile.ZipFile(jar) as z:
+                  entries=z.infolist()
+                  if len(entries)>200_000 or len({e.filename for e in entries})!=len(entries): raise ValueError("ambiguous jar entries")
+                  if sum(e.file_size for e in entries)>1_000_000_000: raise ValueError("jar expansion exceeds limit")
+                  n=0
+                  for e in entries:
+                      if e.filename.endswith(".jar"): nested.append(path+"!"+e.filename)
+                      if not e.filename.endswith(".class"): continue
+                      if e.file_size>20_000_000: raise ValueError("oversized class")
+                      owner,parent,refs=parse(z.read(e))
+                      n+=1
+                      for ref in refs:
+                          hits.append({"jar":path,"entry":e.filename,"consumer":owner,"direct_superclass":parent,"target":list(ref)})
+                  total+=n
+              inventory.append({"jar":path,"sha256":digest,"classes":n})
+          assert total>0
+          # Include unpacked .class files as a distinct source; exclude symlinks.
+          loose=[]
+          for entry in sorted(root.rglob("*.class")):
+              if entry.is_symlink() or entry.stat().st_size>20_000_000: raise ValueError("unsupported loose class")
+              raw=entry.read_bytes()
+              owner,parent,refs=parse(raw)
+              name=entry.relative_to(root).as_posix()
+              loose.append({"entry":name,"sha256":hashlib.sha256(raw).hexdigest()})
+              for ref in refs: hits.append({"jar":None,"entry":name,"consumer":owner,"direct_superclass":parent,"target":list(ref)})
+          out={"scope":"CONSTANT_POOL_REFERENCES_IN_UPSTREAM_OPT_KEYCLOAK","image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51","targets":[list(t) for t in sorted(targets)],"jars_examined":len(inventory),"classes_examined":total+len(loose),"jar_inventory":inventory,"loose_class_inventory":loose,"nested_jars_not_examined":nested,"references":hits,"candidate_installed":False,"binary_compatibility_verified":False,"release":"HOLD","authorization":"DENY"}
+          (p/"consumer-constructor-audit.json").write_text(json.dumps(out,indent=2)+"\n")
+          print("constant pool references:",len(hits),"classes:",total+len(loose),"unexamined nested jars:",len(nested))
           PY
       - name: Preserve acquisition evidence without redistributing JARs
         if: always()
