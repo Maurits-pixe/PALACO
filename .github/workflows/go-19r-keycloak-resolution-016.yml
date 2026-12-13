@@ -228,6 +228,82 @@ jobs:
           summary = {"coordinate": "com.google.guava:guava:33.7.2-jre", "upstream_image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51", "original_sha256": old, "candidate_sha256": new, "original_class_count": len(old_classes), "candidate_class_count": len(new_classes), "removed_class_paths": sorted(old_classes-new_classes), "added_class_paths": sorted(new_classes-old_classes), "maven_endpoint_bytes_equal": True, "publisher_signature_verified": Path("guava-evidence/signature-result.txt").read_text() == "PINNED_SIGNER_SIGNATURE=PASS\n", "installed": False, "binary_compatibility_verified": False, "release": "HOLD", "authorization": "DENY"}
           Path("guava-evidence/summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           PY
+      - name: Compare original and verified Guava JVM API surfaces without loading classes
+        shell: bash
+        run: |
+          set -euo pipefail
+          javap -version > guava-evidence/javap-version.txt
+          python3 - <<'PY'
+          import hashlib, json, re, subprocess, zipfile
+          from pathlib import Path
+          p = Path("guava-evidence")
+          jars = [Path("guava-private/original.jar"), Path("guava-private/repo.maven.apache.org.jar")]
+          pins = ["dc573e1fca4fd5454f4a5fd3d7da2df03002876a4175bafc14a95980dd7713b3", "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c"]
+          for jar, pin in zip(jars, pins):
+              if hashlib.sha256(jar.read_bytes()).hexdigest() != pin:
+                  raise SystemExit("jar digest mismatch")
+          if (p / "signature-result.txt").read_text().strip() != "PINNED_SIGNER_SIGNATURE=PASS":
+              raise SystemExit("signature prerequisite missing")
+          def class_names(jar):
+              with zipfile.ZipFile(jar) as z:
+                  return sorted(n[:-6].replace("/", ".") for n in z.namelist()
+                                if n.startswith("com/google/common/") and n.endswith(".class"))
+          def api(jar):
+              names = class_names(jar)
+              if not names or len(names) != len(set(names)):
+                  raise SystemExit("invalid class inventory")
+              result = {}
+              for i in range(0, len(names), 80):
+                  batch = names[i:i+80]
+                  proc = subprocess.run(["javap", "--multi-release", "21", "-protected", "-s", "-classpath", str(jar), *batch], capture_output=True, text=True, check=True, timeout=90)
+                  if proc.stderr.strip():
+                      raise SystemExit("javap diagnostic: " + proc.stderr[:1000])
+                  blocks = re.split(r"(?m)^Compiled from .*\n", proc.stdout)
+                  # javap outputs a declaration for each requested class; parse by order,
+                  # including classes without a SourceFile attribute.
+                  blocks = re.findall(r"(?m)^([^\n{}]+\{)\n(.*?)^\}\s*$", proc.stdout, re.S)
+                  if len(blocks) != len(batch):
+                      raise SystemExit("incomplete javap output")
+                  for name, (decl, body) in zip(batch, blocks):
+                      if not re.search(r"(?<![\w$])" + re.escape(name) + r"(?=[\s<{])", decl):
+                          raise SystemExit("class output identity mismatch: " + name)
+                      members = []
+                      pending = None
+                      for line in body.splitlines():
+                          line = line.strip()
+                          if not line:
+                              continue
+                          if line.startswith("descriptor:"):
+                              if pending is None:
+                                  raise SystemExit("unpaired descriptor")
+                              members.append([pending, line.split(":",1)[1].strip()])
+                              pending = None
+                          elif line.startswith(("public ", "protected ")):
+                              if pending is not None:
+                                  raise SystemExit("missing descriptor")
+                              pending = line
+                          else:
+                              raise SystemExit("unexpected javap member: " + line)
+                      if pending is not None:
+                          raise SystemExit("missing final descriptor")
+                      result[name] = {"declaration": decl.strip(), "members": sorted(members)}
+              if set(result) != set(names):
+                  raise SystemExit("incomplete API inventory")
+              return result
+          old, new = map(api, jars)
+          # Strict declaration comparison intentionally over-reports some source-only
+          # differences; absence of a local declaration is not proof of linkage failure.
+          visible = {n:v for n,v in old.items() if v["declaration"].startswith(("public ", "protected "))}
+          removed = sorted(set(visible)-set(new))
+          changed = sorted(n for n,v in visible.items() if n in new and v["declaration"] != new[n]["declaration"])
+          missing = {n:[m for m in v["members"] if m not in new[n]["members"]] for n,v in visible.items() if n in new}
+          missing = {n:m for n,m in missing.items() if m}
+          for filename,data in [("original-api.json",old),("candidate-api.json",new)]:
+              (p / filename).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+          summary = {"original_sha256": pins[0], "candidate_sha256": pins[1], "original_classes_examined":len(old), "candidate_classes_examined":len(new), "original_visible_classes":len(visible), "removed_visible_classes":removed, "changed_declarations":changed, "missing_or_changed_visible_members":missing, "scope":"CONSERVATIVE_STATIC_API_ONLY", "binary_compatibility_verified":False, "candidate_executed":False, "installed":False, "release":"HOLD", "authorization":"DENY"}
+          (p / "api-comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("static review findings:", len(removed), len(changed), len(missing))
+          PY
       - name: Preserve acquisition evidence without redistributing JARs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
