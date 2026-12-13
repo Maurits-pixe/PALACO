@@ -24,7 +24,15 @@ jobs:
           printf '%s\n' "$KEYCLOAK_REF" > trust-evidence/image-ref.txt
           docker pull --platform linux/amd64 "$KEYCLOAK_REF"
           docker image inspect "$KEYCLOAK_REF" > trust-evidence/image-inspect.json
-          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$KEYCLOAK_REF" -c 'set -euo pipefail; rpm -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\n" ca-certificates java-21-openjdk-headless; command -v java; java -version; readlink -f "$(command -v java)"' > trust-evidence/packages.txt 2>&1
+          cid="$(docker create --platform linux/amd64 "$KEYCLOAK_REF")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          mkdir -p java-probe/root/var/lib java-probe/root/usr/lib/sysimage
+          # Copy only the RPM database, not binaries from the upstream image.
+          docker cp "$cid:/usr/lib/sysimage/rpm" java-probe/root/usr/lib/sysimage/rpm
+          ubi=registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
+          docker pull --platform linux/amd64 "$ubi"
+          docker run --rm --network none --read-only --platform linux/amd64 --entrypoint /bin/bash -v "$PWD/java-probe/root:/target:ro" "$ubi" -c 'set -euo pipefail; rpm --root /target --dbpath /usr/lib/sysimage/rpm -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\n" ca-certificates java-21-openjdk-headless' > trust-evidence/packages.txt
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$KEYCLOAK_REF" -c 'set -euo pipefail; command -v java; java -version; readlink -f "$(command -v java)"' >> trust-evidence/packages.txt 2>&1
           grep -Fx 'ca-certificates|0|2026.2.92_v9.0.319|90.3.el9_8|noarch' trust-evidence/packages.txt
       - name: Compile trusted local Java trust-manager inventory probe
         shell: bash
@@ -125,6 +133,43 @@ jobs:
             test "$status" = 200
           done
           sha256sum guava-private/*.jar guava-evidence/upstream.* > guava-evidence/acquisition-sha256.txt
+      - name: Verify pinned Guava bytes and detached signature against corroborated key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' | sha256sum --check --strict
+          b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c  guava-private/repo.maven.apache.org.jar
+          a8fae73e59a3921fbf242b8d6aa6d4e46c42927ea625db5065038c25189fb130  guava-evidence/upstream.jar.asc
+          5d1501a97230f90df54ea33164831a61c6714a8b2a4c6a04e90bb729581bbabc  guava-evidence/upstream.pom
+          EOF
+          # Fingerprint corroborated by Google AndroidX dependency verification metadata
+          # at e40b1c92b7caf8f4a090cc5ce3a29c273beb4bb4, scoped to com.google.guava.
+          fpr=BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE
+          printf '%s\n' "$fpr" > guava-evidence/expected-signer.txt
+          status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 1000000 --output guava-evidence/signer.asc --write-out '%{http_code}' "https://keys.openpgp.org/vks/v1/by-fingerprint/$fpr")"
+          test "$status" = 200
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          gpg --batch --with-colons --show-keys --fingerprint guava-evidence/signer.asc > guava-evidence/signer-fingerprint.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split(":") for r in Path("guava-evidence/signer-fingerprint.txt").read_text().splitlines()]
+          pubs = [i for i,r in enumerate(rows) if r[0] == "pub"]
+          assert len(pubs) == 1
+          i = pubs[0]
+          assert rows[i+1][0] == "fpr" and rows[i+1][9] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          PY
+          gpg --batch --import guava-evidence/signer.asc
+          gpg --batch --no-auto-key-retrieve --status-fd 1 --verify guava-evidence/upstream.jar.asc guava-private/repo.maven.apache.org.jar > guava-evidence/signature-status.txt 2>guava-evidence/signature-log.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split() for r in Path("guava-evidence/signature-status.txt").read_text().splitlines() if r.startswith("[GNUPG:] ")]
+          valid = [r for r in rows if r[1] == "VALIDSIG"]
+          assert len(valid) == 1 and valid[0][2] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          assert not any(r[1] in {"BADSIG","ERRSIG","EXPSIG","EXPKEYSIG","REVKEYSIG","KEYEXPIRED","SIGEXPIRED","NO_PUBKEY"} for r in rows)
+          PY
+          printf '%s\n' 'PINNED_SIGNER_SIGNATURE=PASS' > guava-evidence/signature-result.txt
       - name: Read original JRE library from pinned image without running it
         shell: bash
         run: |
@@ -158,7 +203,7 @@ jobs:
                   return hashlib.sha256(path.read_bytes()).hexdigest(), classes
           old, old_classes = inspect(Path("guava-private/original.jar"), "33.6.0-jre")
           new, new_classes = inspect(Path("guava-private/repo.maven.apache.org.jar"), "33.7.2-jre")
-          summary = {"coordinate": "com.google.guava:guava:33.7.2-jre", "upstream_image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51", "original_sha256": old, "candidate_sha256": new, "original_class_count": len(old_classes), "candidate_class_count": len(new_classes), "removed_class_paths": sorted(old_classes-new_classes), "added_class_paths": sorted(new_classes-old_classes), "maven_endpoint_bytes_equal": True, "publisher_signature_verified": False, "installed": False, "binary_compatibility_verified": False, "release": "HOLD", "authorization": "DENY"}
+          summary = {"coordinate": "com.google.guava:guava:33.7.2-jre", "upstream_image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51", "original_sha256": old, "candidate_sha256": new, "original_class_count": len(old_classes), "candidate_class_count": len(new_classes), "removed_class_paths": sorted(old_classes-new_classes), "added_class_paths": sorted(new_classes-old_classes), "maven_endpoint_bytes_equal": True, "publisher_signature_verified": Path("guava-evidence/signature-result.txt").read_text() == "PINNED_SIGNER_SIGNATURE=PASS\n", "installed": False, "binary_compatibility_verified": False, "release": "HOLD", "authorization": "DENY"}
           Path("guava-evidence/summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           PY
       - name: Preserve acquisition evidence without redistributing JARs
