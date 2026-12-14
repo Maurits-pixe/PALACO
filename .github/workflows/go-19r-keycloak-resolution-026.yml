@@ -1215,6 +1215,80 @@ jobs:
           fs=json.loads((p/"final034-filesystem.json").read_text())
           assert "TRUSTSTORE_SHA256="+fs["etc/pki/ca-trust/extracted/java/cacerts"]["sha256"] in rows
           PY
+      - name: Reconcile legacy trust bytes and live standard trust aliases
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p trust-evidence/legacy-bytes
+          cid="$(docker create --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/true palaco-go19r-final:034)"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          for name in ca-bundle.legacy.default.crt ca-bundle.legacy.disable.crt; do
+            docker cp "$cid:/usr/share/pki/ca-trust-legacy/$name" "trust-evidence/legacy-bytes/$name"
+            test -f "trust-evidence/legacy-bytes/$name" && test ! -L "trust-evidence/legacy-bytes/$name"
+          done
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash palaco-go19r-final:034 -c '
+            set -euo pipefail
+            for path in /usr/share/pki/ca-trust-legacy/ca-bundle.legacy.default.crt /usr/share/pki/ca-trust-legacy/ca-bundle.legacy.disable.crt; do
+              test -f "$path" && test ! -L "$path"
+              printf "LEGACY\t%s\t%s\t%s\n" "$path" "$(stat -c "%u:%g:%a:%s" "$path")" "$(sha256sum "$path" | cut -d " " -f 1)"
+            done
+            for path in /etc/pki/ca-trust/source/ca-bundle.legacy.crt /etc/pki/java/cacerts /etc/pki/tls/cert.pem /etc/pki/tls/certs/ca-bundle.crt /etc/pki/tls/certs/ca-bundle.trust.crt /etc/ssl/cert.pem /etc/ssl/certs/ca-bundle.crt /etc/ssl/certs/ca-bundle.trust.crt; do
+              target="$(readlink -f "$path")"
+              test -f "$target" && test ! -L "$target"
+              printf "ALIAS\t%s\t%s\t%s\n" "$path" "$target" "$(sha256sum "$target" | cut -d " " -f 1)"
+            done
+            test -d /etc/pki/ca-trust/source/anchors && test ! -L /etc/pki/ca-trust/source/anchors
+            test -z "$(find /etc/pki/ca-trust/source/anchors -mindepth 1 -print -quit)"
+            printf "LOCAL_ANCHORS_EMPTY\n"
+          ' > trust-evidence/legacy-live-probe.txt
+          python3 - <<'PY'
+          import hashlib,json,posixpath
+          from pathlib import Path
+          t=Path("trust-evidence");p=Path("probe-evidence")
+          fs=json.loads((p/"final034-filesystem.json").read_text())
+          image=json.loads((p/"final034-inspect.json").read_text())[0]
+          assert image["Id"]==(p/"final034-id.txt").read_text().strip()
+          assert image["Config"]["Env"]==["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LANG=en_US.UTF-8","KC_RUN_IN_CONTAINER=true"]
+          empty=hashlib.sha256(b"").hexdigest()
+          legacy={f"usr/share/pki/ca-trust-legacy/{name}" for name in ("ca-bundle.legacy.default.crt","ca-bundle.legacy.disable.crt")}
+          assert {k for k in fs if k.startswith("usr/share/pki/ca-trust-legacy/")}==legacy
+          aliases={"etc/pki/ca-trust/source/ca-bundle.legacy.crt":"usr/share/pki/ca-trust-legacy/ca-bundle.legacy.default.crt",
+                   "etc/pki/java/cacerts":"etc/pki/ca-trust/extracted/java/cacerts",
+                   "etc/pki/tls/cert.pem":"etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+                   "etc/pki/tls/certs/ca-bundle.crt":"etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+                   "etc/pki/tls/certs/ca-bundle.trust.crt":"etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt",
+                   "etc/ssl/cert.pem":"etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+                   "etc/ssl/certs/ca-bundle.crt":"etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+                   "etc/ssl/certs/ca-bundle.trust.crt":"etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt"}
+          def resolve(n):
+              assert not n.startswith("/") and ".." not in n.split("/")
+              seen=set()
+              for _ in range(32):
+                  assert n not in seen;seen.add(n)
+                  parts=n.split("/")
+                  for i in range(1,len(parts)+1):
+                      q="/".join(parts[:i]);m=fs[q]
+                      if m["type"]=="2":
+                          link=m["link"];tail="/".join(parts[i:])
+                          n=posixpath.normpath(posixpath.join(link if link.startswith("/") else "/"+posixpath.dirname(q)+"/"+link,tail)).lstrip("/")
+                          break
+                      assert m["type"]==("0" if i==len(parts) else "5"),q
+                  else:return n
+              raise ValueError("alias hop limit")
+          expected={"LOCAL_ANCHORS_EMPTY"}
+          for path in legacy:
+              assert fs[path]=={"type":"0","mode":420,"uid":0,"gid":0,"size":0,"sha256":empty}
+              assert (t/"legacy-bytes"/Path(path).name).read_bytes()==b""
+              expected.add(f"LEGACY\t/{path}\t0:0:644:0\t{empty}")
+          for path,target in aliases.items():
+              assert resolve(path)==target
+              expected.add(f"ALIAS\t/{path}\t/{target}\t{fs[target]['sha256']}")
+          assert fs["etc/pki/ca-trust/source/anchors"]["type"]=="5"
+          assert not any(k.startswith("etc/pki/ca-trust/source/anchors/") for k in fs)
+          rows=(t/"legacy-live-probe.txt").read_text().splitlines()
+          assert len(rows)==len(set(rows)) and set(rows)==expected
+          (t/"legacy-trust-summary.json").write_text(json.dumps({"image_id":image["Id"],"legacy_empty_files":sorted(legacy),"aliases":aliases,"local_anchors_empty":True,"image_default_environment_exact":True,"scope":"DEFAULT_IMAGE_FILES_AND_LIVE_ALIAS_RESOLUTION_ONLY","custom_runtime_trust_tested":False,"external_tls_tested":False,"registry_manifest_digest":None,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
       - name: Compare integrated and final trust candidate startup and localhost OIDC
         shell: bash
         run: |
