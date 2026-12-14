@@ -12,7 +12,7 @@ permissions:
 jobs:
   integrated-candidate:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       UBI_REF: registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
       KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
@@ -956,6 +956,292 @@ jobs:
                   text=subprocess.run(["openssl","x509","-noout","-text"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout.decode()
                   diagnostics.append({"fingerprint":fp,"openssl_text":text})
           (t/"helper-blocked-aux-diagnostics.json").write_text(json.dumps(diagnostics,indent=2)+"\n")
+          PY
+          # Capture complete regenerated trees before the helper cleanup trap.
+          python3 - <<'PY'
+          import hashlib,json,posixpath,re,ssl,subprocess,tarfile
+          from pathlib import Path,PurePosixPath
+          t=Path("trust-evidence")
+          p=Path("probe-evidence")
+          root="etc/pki/ca-trust/extracted"
+          additions={"etc/pki/ca-trust/source/blocklist/palaco-G1.pem","etc/pki/ca-trust/source/blocklist/palaco-G2.pem"}
+          d=json.loads((t/"system-trust-audit.json").read_text())
+          targets=set(d["target_fingerprints"].values())
+          plan={d["target_fingerprints"][k] for k in ("G1","G2")}
+          expected=set(d["tls_pem_fingerprints"])-plan
+          def collect(v):
+              output=t/f"tree-{v}-bytes"; output.mkdir()
+              rows={}
+              proc=subprocess.Popen(["docker","export",f"palaco-trust-{v}-032"],stdout=subprocess.PIPE)
+              try:
+                  with tarfile.open(fileobj=proc.stdout,mode="r|*") as archive:
+                      for m in archive:
+                          n=PurePosixPath(m.name).as_posix()
+                          if n!=root and not n.startswith(root+"/") and n not in additions: continue
+                          assert not n.startswith("/") and ".." not in PurePosixPath(n).parts and n not in rows
+                          assert m.uid==m.gid==0 and not m.mode&0o7000
+                          row={"type":m.type.decode("ascii"),"mode":m.mode,"uid":m.uid,"gid":m.gid}
+                          if m.isfile():
+                              assert 0<m.size<=5_000_000
+                              with archive.extractfile(m) as src: raw=src.read(m.size+1)
+                              assert len(raw)==m.size
+                              row.update(size=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+                              dest=output/n
+                              dest.parent.mkdir(parents=True,exist_ok=True)
+                              with dest.open("xb") as file: file.write(raw)
+                          elif m.issym():
+                              assert n.startswith(root+"/pem/directory-hash/") and not m.linkname.startswith("/")
+                              row["link"]=m.linkname
+                          else: assert m.isdir(),n
+                          rows[n]=row
+              finally:
+                  proc.stdout.close()
+                  if proc.wait()!=0: raise RuntimeError("helper export failed")
+              assert rows[root]["type"]=="5"
+              for n,row in rows.items():
+                  if row["type"]=="2":
+                      q=posixpath.normpath(posixpath.join(posixpath.dirname(n),row["link"]))
+                      assert q.startswith(root+"/pem/directory-hash/") and rows[q]["type"]=="0"
+              (t/f"tree-{v}-inventory.json").write_text(json.dumps(rows,sort_keys=True)+"\n")
+              return rows,output
+          def pemset(raw):
+              blocks=re.findall(rb"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----",raw)
+              assert blocks and len(blocks)==raw.count(b"-----BEGIN CERTIFICATE-----")==raw.count(b"-----END CERTIFICATE-----")
+              ids=[hashlib.sha256(ssl.PEM_cert_to_DER_cert(b.decode("ascii"))).hexdigest() for b in blocks]
+              assert len(ids)==len(set(ids))
+              return set(ids)
+          a,ap=collect("baseline"); b,bp=collect("blocked")
+          assert not set(a)&additions and set(b)&additions==additions
+          for n in additions:
+              assert pemset((bp/n).read_bytes())=={d["target_fingerprints"]["G1" if n.endswith("G1.pem") else "G2"]}
+          # Check all three standard purpose-specific PEM bundles.
+          purpose={}
+          for name in ("tls-ca-bundle.pem","email-ca-bundle.pem","objsign-ca-bundle.pem"):
+              n=root+"/pem/"+name
+              old,new=pemset((ap/n).read_bytes()),pemset((bp/n).read_bytes())
+              assert new==old-plan and not new&targets
+              purpose[name]={"baseline":len(old),"blocked":len(new),"removed":sorted(old-new)}
+          assert pemset((bp/(root+"/pem/tls-ca-bundle.pem")).read_bytes())==expected
+          def directory(rows,base):
+              pref=root+"/pem/directory-hash/"
+              items={k:next(iter(pemset((base/k).read_bytes()))) for k,v in rows.items() if k.startswith(pref) and v["type"]=="0" and k.endswith(".pem")}
+              assert all(len(pemset((base/k).read_bytes()))==1 for k in items)
+              assert len(items)==len(set(items.values()))
+              assert all(v["type"]=="2" or k in items for k,v in rows.items() if k.startswith(pref))
+              assert {posixpath.normpath(posixpath.join(posixpath.dirname(k),v["link"])) for k,v in rows.items() if k.startswith(pref) and v["type"]=="2"}==set(items)
+              return set(items.values())
+          assert directory(a,ap)==set(d["tls_pem_fingerprints"]) and directory(b,bp)==expected
+          for rel,filename in (("pem/tls-ca-bundle.pem","tls-ca-bundle.pem"),("openssl/ca-bundle.trust.crt","ca-bundle.trust.crt"),("java/cacerts","cacerts")):
+              for v,out in (("baseline",ap),("blocked",bp)):
+                  assert (out/(root+"/"+rel)).read_bytes()==(t/f"helper-{v}-{filename}").read_bytes()
+          for n,v in a.items():
+              if n.endswith("/README") or v["type"]=="5": assert b.get(n)==v
+          diag=json.loads((t/"helper-blocked-aux-diagnostics.json").read_text())
+          required={"TLS Web Server Authentication","TLS Web Client Authentication","Code Signing","E-mail Protection","IPSec End System","IPSec Tunnel","IPSec User","Time Stamping"}
+          assert {r["fingerprint"] for r in diag}==plan and len(diag)==2
+          for row in diag:
+              text=row["openssl_text"]
+              assert "No Trusted Uses." in text and "Rejected Uses:" in text
+              rejected=text.split("Rejected Uses:",1)[1].split("Alias:",1)[0].strip()
+              assert set(x.strip() for x in rejected.split(","))==required
+          (t/"complete-tree-summary.json").write_text(json.dumps({"baseline_entries":len(a),"blocked_entries":len(b),"purpose_counts":purpose,"directory_tls_exact":True,"aux_eight_purposes_rejected":True,"edk2_semantics_verified":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
+          docker commit palaco-trust-blocked-032 palaco-go19r-regenerated-helper:034
+      - name: Integrate only regenerated trust tree and two exact blocklist files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p final034-context
+          cat > final034-context/Dockerfile <<'EOF'
+          FROM palaco-go19r-regenerated-helper:034 AS generated
+          FROM palaco-go19r-integrated:026
+          USER 0
+          RUN test -d /etc/pki/ca-trust && test ! -L /etc/pki/ca-trust && test -d /etc/pki/ca-trust/extracted && test ! -L /etc/pki/ca-trust/extracted && rm -rf -- /etc/pki/ca-trust/extracted
+          COPY --from=generated /etc/pki/ca-trust/extracted/ /etc/pki/ca-trust/extracted/
+          COPY --from=generated /etc/pki/ca-trust/source/blocklist/palaco-G1.pem /etc/pki/ca-trust/source/blocklist/palaco-G1.pem
+          COPY --from=generated /etc/pki/ca-trust/source/blocklist/palaco-G2.pem /etc/pki/ca-trust/source/blocklist/palaco-G2.pem
+          USER 1000
+          EOF
+          cp final034-context/Dockerfile trust-evidence/final034-Dockerfile.txt
+          docker build --platform linux/amd64 --network none -t palaco-go19r-final:034 final034-context > trust-evidence/final034-build.txt 2>&1
+          docker image inspect palaco-go19r-final:034 > probe-evidence/final034-inspect.json
+          docker image inspect --format '{{.Id}}' palaco-go19r-final:034 > probe-evidence/final034-id.txt
+          python3 - <<'PY'
+          import json,hashlib,tarfile,subprocess
+          from pathlib import Path,PurePosixPath
+          p=Path("probe-evidence");t=Path("trust-evidence")
+          a=json.loads((p/"integrated-inspect.json").read_text())[0]
+          b=json.loads((p/"final034-inspect.json").read_text())[0]
+          assert a["Id"]!=b["Id"] and b["RootFS"]["Layers"][:len(a["RootFS"]["Layers"])]==a["RootFS"]["Layers"]
+          for k in ("User","Entrypoint","Cmd","Env","WorkingDir","ExposedPorts","Volumes","Healthcheck","StopSignal"):
+              assert a["Config"].get(k)==b["Config"].get(k),k
+          root="etc/pki/ca-trust/extracted"
+          allowed={"etc/pki/ca-trust/source/blocklist/palaco-G1.pem","etc/pki/ca-trust/source/blocklist/palaco-G2.pem"}
+          def selected(n):return n==root or n.startswith(root+"/") or n in allowed
+          base=json.loads((p/"integrated-filesystem.json").read_text())
+          generated=json.loads((t/"tree-blocked-inventory.json").read_text())
+          assert all(selected(k) for k in generated) and allowed<=set(generated) and not allowed&set(base)
+          expected={k:v for k,v in base.items() if not selected(k)}
+          expected.update(generated)
+          excluded={"etc/hostname","etc/hosts","etc/resolv.conf",".dockerenv"}
+          cid=subprocess.check_output(["docker","create","--network","none","--entrypoint","/bin/true","palaco-go19r-final:034"],text=True).strip()
+          actual={}
+          try:
+              proc=subprocess.Popen(["docker","export",cid],stdout=subprocess.PIPE)
+              try:
+                  with tarfile.open(fileobj=proc.stdout,mode="r|*") as arc:
+                      for m in arc:
+                          n=PurePosixPath(m.name).as_posix()
+                          if n=="." or n in excluded: continue
+                          assert n not in actual and not n.startswith("/") and ".." not in PurePosixPath(n).parts
+                          row={"type":m.type.decode("ascii"),"mode":m.mode,"uid":m.uid,"gid":m.gid}
+                          if m.isfile():
+                              h=hashlib.sha256()
+                              with arc.extractfile(m) as stream:
+                                  for chunk in iter(lambda:stream.read(1024*1024),b""):h.update(chunk)
+                              row.update(size=m.size,sha256=h.hexdigest())
+                          elif m.issym() or m.islnk():row["link"]=m.linkname
+                          elif m.ischr() or m.isblk():row.update(major=m.devmajor,minor=m.devminor)
+                          actual[n]=row
+              finally:
+                  proc.stdout.close()
+                  if proc.wait()!=0:raise RuntimeError("candidate export failed")
+          finally:
+              subprocess.run(["docker","rm",cid],check=True)
+          report={"base_image_id":a["Id"],"final_image_id":b["Id"],"expected_entries":len(expected),"actual_entries":len(actual),"missing":sorted(set(expected)-set(actual)),"extra":sorted(set(actual)-set(expected)),"changed":sorted(k for k in set(expected)&set(actual) if expected[k]!=actual[k]),"scope":"TAR_VISIBLE_FULL_FILESYSTEM_EXPECTED_TRUST_REPLACEMENT","xattrs_verified":False,"release":"HOLD","authorization":"DENY"}
+          (p/"final034-filesystem.json").write_text(json.dumps(actual,sort_keys=True)+"\n")
+          (p/"final034-reconciliation.json").write_text(json.dumps(report,indent=2)+"\n")
+          assert actual==expected,report
+          PY
+      - name: Verify actual default Java trust on final experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/java-probe:/probe:ro" --entrypoint java palaco-go19r-final:034 -cp /probe TrustInventory > trust-evidence/final034-java-inventory.txt
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          t=Path("trust-evidence");p=Path("probe-evidence")
+          rows=(t/"final034-java-inventory.txt").read_text().splitlines()
+          old=(t/"helper-blocked-java-inventory.txt").read_text().splitlines()
+          assert rows==old and "EXPLICIT_TRUSTSTORE=UNSET" in rows and "JSSECACERTS_EXISTS=false" in rows
+          fs=json.loads((p/"final034-filesystem.json").read_text())
+          assert "TRUSTSTORE_SHA256="+fs["etc/pki/ca-trust/extracted/java/cacerts"]["sha256"] in rows
+          PY
+      - name: Compare integrated and final trust candidate startup and localhost OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > runtime-probe/DiscoveryProbe.java <<'EOF'
+          import java.net.URI;
+          import java.net.http.*;
+          import java.time.Duration;
+          public final class DiscoveryProbe {
+            public static void main(String[] args) throws Exception {
+              HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER).build();
+              var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:8080/realms/master/.well-known/openid-configuration")).timeout(Duration.ofSeconds(3)).GET().build();
+              var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+              if(response.statusCode()!=200 || response.body().length()>100000) throw new IllegalStateException("discovery status or size");
+              System.out.print(response.body());
+            }
+          }
+          EOF
+          javac --release 17 -d runtime-probe runtime-probe/DiscoveryProbe.java
+          chmod -R a+rX runtime-probe
+          cp runtime-probe/DiscoveryProbe.java guava-evidence/
+          cleanup() { docker rm -f palaco-runtime-baseline-034 palaco-runtime-candidate-034 >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for variant in baseline candidate; do
+            name="palaco-final034-$variant-034"
+            image=palaco-go19r-integrated:026
+            pin=b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c
+            if test "$variant" = candidate; then
+              image=palaco-go19r-final:034
+              pin=b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c
+            fi
+            docker create --name "$name" --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --memory 2g --cpus 2 -e 'JAVA_OPTS_APPEND=-Xlog:class+load=info' -v "$PWD/runtime-probe:/probe:ro" "$image" start-dev --http-host=127.0.0.1 --http-port=8080
+            docker cp "$name:/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar" "runtime-context/$variant.before.jar"
+            echo "$pin  runtime-context/$variant.before.jar" | sha256sum --check --strict
+            docker start "$name"
+            ok=0
+            for attempt in $(seq 1 45); do
+              if ! test "$(docker inspect --format '{{.State.Running}}' "$name")" = true; then break; fi
+              if docker exec "$name" java -cp /probe DiscoveryProbe > "guava-evidence/final034-$variant-discovery.json" 2>runtime-context/probe-error.txt; then ok=1; break; fi
+              sleep 4
+            done
+            docker logs "$name" > "runtime-context/$variant.log" 2>&1
+            grep -E 'com\.google\.common\..*source:' "runtime-context/$variant.log" > "guava-evidence/final034-$variant-guava-loads.txt" || true
+            grep -E 'ERROR|Exception|LinkageError|NoSuchMethodError|IllegalAccessError' "runtime-context/$variant.log" | tail -100 > "guava-evidence/final034-$variant-diagnostics.txt" || true
+            docker inspect "$name" > "guava-evidence/final034-$variant-container.json"
+            test "$ok" = 1
+            test -s "guava-evidence/final034-$variant-guava-loads.txt"
+            grep -F 'com.google.guava.guava-33.6.0-jre.jar' "guava-evidence/final034-$variant-guava-loads.txt"
+            docker cp "$name:/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar" "runtime-context/$variant.after.jar"
+            echo "$pin  runtime-context/$variant.after.jar" | sha256sum --check --strict
+            sha256sum "runtime-context/$variant.before.jar" "runtime-context/$variant.after.jar" > "guava-evidence/final034-$variant-jar-sha256.txt"
+            docker rm -f "$name"
+          done
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("guava-evidence")
+          base="http://127.0.0.1:8080/realms/master"
+          expected={"issuer":base,"token_endpoint":base+"/protocol/openid-connect/token","jwks_uri":base+"/protocol/openid-connect/certs","authorization_endpoint":base+"/protocol/openid-connect/auth"}
+          outcomes={}
+          for v in ("baseline","candidate"):
+              raw=(p/f"final034-{v}-discovery.json").read_bytes()
+              d=json.loads(raw)
+              assert all(d[k]==x for k,x in expected.items())
+              c=json.loads((p/f"final034-{v}-container.json").read_text())[0]
+              assert c["HostConfig"]["NetworkMode"]=="none" and not c["HostConfig"]["PortBindings"]
+              rows=(p/f"final034-{v}-guava-loads.txt").read_text().splitlines()
+              assert rows and all("com.google.guava.guava-33.6.0-jre.jar" in row for row in rows)
+              outcomes[v]={"discovery_sha256":hashlib.sha256(raw).hexdigest(),"guava_load_records":len(rows),"container_image_id":c["Image"]}
+          summary={"scope":"ISOLATED_FINAL034_KEYCLOAK_STARTUP_AND_OIDC_DISCOVERY","results":outcomes,"candidate_version":"33.7.2-jre","original_path_retained_for_test":True,"glibc_integrated":True,"truststore_integrated":True,"full_binary_compatibility_verified":False,"production_ready":False,"release":"HOLD","authorization":"DENY"}
+          (p/"final034-runtime-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
+          PY
+      - name: Scan final trust experiment without suppressions
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_PLATFORM: linux/amd64
+          TRIVY_IMAGE_SRC: docker
+        with:
+          scan-type: image
+          image-ref: palaco-go19r-final:034
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: probe-evidence/trivy-final034.json
+          exit-code: "0"
+          version: v0.76.0
+          cache: false
+      - name: Verify local scan identity and record remaining findings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          p = Path("probe-evidence")
+          raw = (p / "trivy-final034.json").read_bytes()
+          d = json.loads(raw)
+          image_id = (p / "final034-id.txt").read_text().strip()
+          assert d["Metadata"]["ImageID"] == image_id
+          assert {"os-pkgs", "lang-pkgs"} <= {r["Class"] for r in d["Results"]}
+          counts = dict.fromkeys(("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"), 0)
+          blocking = []
+          for r in d["Results"]:
+              for v in r.get("Vulnerabilities") or []:
+                  s = v.get("Severity", "UNKNOWN")
+                  assert s in counts
+                  counts[s] += 1
+                  if s in ("HIGH", "CRITICAL", "UNKNOWN"):
+                      blocking.append({k: v.get(k) for k in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion", "Severity")})
+          summary = {"image_id": image_id, "report_sha256": hashlib.sha256(raw).hexdigest(), "severity_counts": counts, "blocking_findings": blocking, "scope": "FINAL034_TRUST_EXPERIMENT_NO_RELEASE", "release": "HOLD", "authorization": "DENY"}
+          (p / "final034-scan-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("blocking_findings=" + str(len(blocking)))
           PY
       - name: Preserve mandatory non-authorization and scanner metadata
         if: always()
