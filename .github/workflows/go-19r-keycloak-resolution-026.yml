@@ -805,6 +805,107 @@ jobs:
           (p / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           print("blocking_findings=" + str(len(blocking)))
           PY
+      - name: Experiment with distribution-managed root blocklist in separate image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p blocklist-context blocklist-private
+          python3 - <<'PY'
+          import hashlib,json,re,subprocess
+          from pathlib import Path
+          t=Path("trust-evidence")
+          p=Path("probe-evidence")
+          d=json.loads((t/"system-trust-audit.json").read_text())
+          fs=json.loads((p/"integrated-filesystem.json").read_text())
+          src=t/"system-certificate-bytes"
+          assert d["image_id"]==(p/"integrated-id.txt").read_text().strip()
+          assert d["tls_target_matches"]==[d["target_fingerprints"]["G1"]] and not d["java_target_matches"]
+          raw=(src/"openssl.pem").read_bytes()
+          assert hashlib.sha256(raw).hexdigest()==fs["etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt"]["sha256"]
+          blocks=re.findall(rb"-----BEGIN TRUSTED CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END TRUSTED CERTIFICATE-----",raw)
+          assert len(blocks)==raw.count(b"-----BEGIN TRUSTED CERTIFICATE-----")==398
+          targets={d["target_fingerprints"][k]:k for k in ("G1","G2")}
+          found={}
+          for block in blocks:
+              pem=subprocess.run(["openssl","x509","-outform","PEM"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout
+              der=subprocess.run(["openssl","x509","-outform","DER"],input=pem,capture_output=True,check=True,timeout=10).stdout
+              fp=hashlib.sha256(der).hexdigest()
+              if fp in targets:
+                  assert fp not in found
+                  dest=Path("blocklist-context")/("palaco-"+targets[fp]+".pem")
+                  dest.write_bytes(pem)
+                  found[fp]=dest.name
+          assert set(found)==set(targets)
+          (t/"blocklist-plan.json").write_text(json.dumps({"base_image_id":d["image_id"],"certificate_fingerprints":found,"scope":"ADDITIONAL_LOCAL_DISTRUST_EXPERIMENT_G1_G2","release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
+          cat > blocklist-context/Dockerfile <<'EOF'
+          FROM palaco-go19r-integrated:026
+          USER 0
+          COPY --chown=0:0 palaco-G1.pem palaco-G2.pem /etc/pki/ca-trust/source/blocklist/
+          RUN test -x /usr/bin/update-ca-trust && /usr/bin/update-ca-trust extract
+          USER 1000
+          EOF
+          cp blocklist-context/Dockerfile trust-evidence/blocklist-Dockerfile.txt
+          docker build --platform linux/amd64 --network none -t palaco-go19r-blocklist:031 blocklist-context > trust-evidence/blocklist-build.txt 2>&1
+          docker image inspect palaco-go19r-blocklist:031 > trust-evidence/blocklist-image-inspect.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("probe-evidence");t=Path("trust-evidence")
+          a=json.loads((p/"integrated-inspect.json").read_text())[0]
+          b=json.loads((t/"blocklist-image-inspect.json").read_text())[0]
+          assert a["Id"]!=b["Id"] and b["RootFS"]["Layers"][:len(a["RootFS"]["Layers"])]==a["RootFS"]["Layers"]
+          for k in ("User","Entrypoint","Cmd","Env","WorkingDir","ExposedPorts","Volumes","Healthcheck","StopSignal"):
+              assert a["Config"].get(k)==b["Config"].get(k),k
+          PY
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/java-probe:/probe:ro" --entrypoint java palaco-go19r-blocklist:031 -cp /probe TrustInventory > trust-evidence/blocklist-java-inventory.txt
+          cid="$(docker create --network none --entrypoint /bin/true palaco-go19r-blocklist:031)"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" blocklist-private/tls.pem
+          docker cp "$cid:/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt" blocklist-private/openssl.pem
+          python3 - <<'PY'
+          import hashlib,json,re,ssl,subprocess
+          from pathlib import Path
+          t=Path("trust-evidence"); d=json.loads((t/"system-trust-audit.json").read_text())
+          def blocks(raw,label):
+              found=re.findall(rb"-----BEGIN "+label+rb"-----\s+[A-Za-z0-9+/=\r\n]+-----END "+label+rb"-----",raw)
+              assert found and len(found)==raw.count(b"-----BEGIN "+label+b"-----")==raw.count(b"-----END "+label+b"-----")
+              return found
+          def aux_map(raw):
+              out={}
+              for b in blocks(raw,b"TRUSTED CERTIFICATE"):
+                  der=subprocess.run(["openssl","x509","-outform","DER"],input=b+b"\n",capture_output=True,check=True,timeout=10).stdout
+                  fp=hashlib.sha256(der).hexdigest()
+                  assert fp not in out
+                  # Preserve exact encoded X509_AUX trust policy of every unrelated cert.
+                  import base64
+                  out[fp]=hashlib.sha256(base64.b64decode(b.split(b"\n",1)[1].rsplit(b"-----END",1)[0])).hexdigest()
+              return out
+          tls=Path("blocklist-private/tls.pem").read_bytes()
+          aux=Path("blocklist-private/openssl.pem").read_bytes()
+          actual=[hashlib.sha256(ssl.PEM_cert_to_DER_cert(b.decode("ascii"))).hexdigest() for b in blocks(tls,b"CERTIFICATE")]
+          expected=set(d["tls_pem_fingerprints"])-{d["target_fingerprints"]["G1"]}
+          java=[r.split("\t",2)[1] for r in (t/"blocklist-java-inventory.txt").read_text().splitlines() if r.startswith("ISSUER\t")]
+          a,b=aux_map((t/"system-certificate-bytes/openssl.pem").read_bytes()),aux_map(aux)
+          targets=set(d["target_fingerprints"].values())
+          unrelated_before={k:v for k,v in a.items() if k not in targets}
+          unrelated_after={k:v for k,v in b.items() if k not in targets}
+          # Archive candidate bytes even if a conservative equality check fails.
+          (t/"blocklist-tls.pem").write_bytes(tls)
+          (t/"blocklist-openssl.pem").write_bytes(aux)
+          result={"image_id":json.loads((t/"blocklist-image-inspect.json").read_text())[0]["Id"],"tls_count":len(actual),"java_count":len(java),"tls_target_matches":sorted(set(actual)&targets),"java_target_matches":sorted(set(java)&targets),"aux_unrelated_equal":unrelated_before==unrelated_after,"tls_exact_expected":len(actual)==len(set(actual)) and set(actual)==expected,"java_exact_expected":len(java)==len(set(java)) and set(java)==expected,"scope":"BLOCKLIST_EXPERIMENT_NOT_RUNTIME_OR_RELEASE","release":"HOLD","authorization":"DENY"}
+          (t/"blocklist-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          assert result["tls_exact_expected"] and result["java_exact_expected"] and result["aux_unrelated_equal"],result
+          # AUX entries may deliberately persist as distrust records; verify their purposes.
+          diagnostics=[]
+          for block in blocks(aux,b"TRUSTED CERTIFICATE"):
+              der=subprocess.run(["openssl","x509","-outform","DER"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout
+              fp=hashlib.sha256(der).hexdigest()
+              if fp in targets:
+                  text=subprocess.run(["openssl","x509","-noout","-text"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout.decode()
+                  diagnostics.append({"fingerprint":fp,"openssl_text":text})
+          (t/"blocklist-aux-target-diagnostics.json").write_text(json.dumps(diagnostics,indent=2)+"\n")
+          PY
       - name: Preserve mandatory non-authorization and scanner metadata
         if: always()
         shell: bash
