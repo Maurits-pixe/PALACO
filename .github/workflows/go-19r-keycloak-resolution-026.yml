@@ -1152,7 +1152,7 @@ jobs:
           cleanup() { docker rm -f palaco-runtime-baseline-034 palaco-runtime-candidate-034 >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           for variant in baseline candidate; do
-            name="palaco-final034-$variant-034"
+            name="palaco-runtime-$variant-034"
             image=palaco-go19r-integrated:026
             pin=b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c
             if test "$variant" = candidate; then
@@ -1193,7 +1193,9 @@ jobs:
               d=json.loads(raw)
               assert all(d[k]==x for k,x in expected.items())
               c=json.loads((p/f"final034-{v}-container.json").read_text())[0]
-              assert c["HostConfig"]["NetworkMode"]=="none" and not c["HostConfig"]["PortBindings"]
+              expected_id=(Path("probe-evidence")/("integrated-id.txt" if v=="baseline" else "final034-id.txt")).read_text().strip()
+              assert c["Image"]==expected_id and c["State"]["Running"] is True
+              assert c["HostConfig"]["NetworkMode"]=="none" and not c["HostConfig"]["PortBindings"] and c["HostConfig"]["CapDrop"]==["ALL"] and c["HostConfig"]["SecurityOpt"]==["no-new-privileges"]
               rows=(p/f"final034-{v}-guava-loads.txt").read_text().splitlines()
               assert rows and all("com.google.guava.guava-33.6.0-jre.jar" in row for row in rows)
               outcomes[v]={"discovery_sha256":hashlib.sha256(raw).hexdigest(),"guava_load_records":len(rows),"container_image_id":c["Image"]}
@@ -1228,7 +1230,8 @@ jobs:
           raw = (p / "trivy-final034.json").read_bytes()
           d = json.loads(raw)
           image_id = (p / "final034-id.txt").read_text().strip()
-          assert d["Metadata"]["ImageID"] == image_id
+          image=json.loads((p/"final034-inspect.json").read_text())[0]
+          assert d["Metadata"]["ImageID"]==image_id==image["Id"] and d["Metadata"]["DiffIDs"]==image["RootFS"]["Layers"]
           assert {"os-pkgs", "lang-pkgs"} <= {r["Class"] for r in d["Results"]}
           counts = dict.fromkeys(("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"), 0)
           blocking = []
