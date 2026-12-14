@@ -583,16 +583,59 @@ jobs:
           assert len(actual)==len(set(actual))==117 and set(actual)==set(expected)
           assert "EXPLICIT_TRUSTSTORE=UNSET" in lines and "JSSECACERTS_EXISTS=false" in lines
           PY
-      - name: Audit system TLS bundle and Java trust divergence without changing trust
+      - name: Audit system TLS using digest-bound archive bytes and link metadata
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p system-trust-private
-          cid="$(docker create --network none --entrypoint /bin/true palaco-go19r-integrated:026)"
-          trap 'docker rm "$cid" >/dev/null' EXIT
-          docker cp "$cid:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" system-trust-private/tls.pem
-          docker cp "$cid:/etc/pki/ca-trust/extracted/pem/directory-hash" system-trust-private/directory-hash
-          docker cp "$cid:/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt" system-trust-private/openssl.pem
+          mkdir -p system-trust-private/directory-hash trust-evidence/system-certificate-bytes/directory-hash
+          python3 - <<'PY'
+          import hashlib,json,posixpath,re,tarfile
+          from pathlib import Path,PurePosixPath
+          p=Path("probe-evidence")
+          t=Path("trust-evidence")
+          fs=json.loads((p/"integrated-filesystem.json").read_text())
+          prefix="etc/pki/ca-trust/extracted/pem/directory-hash/"
+          fixed={"etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem":"tls.pem",
+                 "etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt":"openssl.pem"}
+          selected={k:v for k,v in fs.items() if k in fixed or k.startswith(prefix)}
+          regular={k:v for k,v in selected.items() if v["type"]=="0"}
+          links={k:v for k,v in selected.items() if v["type"]=="2"}
+          assert len(regular)==120 and len(links)==238 and len(selected)==358
+          assert all(k in fixed or re.fullmatch(r"[A-Za-z0-9_.-]+\.pem",k[len(prefix):]) for k in regular)
+          for k,v in links.items():
+              assert re.fullmatch(r"[A-Za-z0-9_.-]+",k[len(prefix):])
+              target=v["link"]
+              assert not target.startswith("/")
+              resolved=posixpath.normpath(posixpath.join(posixpath.dirname(k),target))
+              assert resolved in regular
+          seen={}
+          with tarfile.open("runtime-context/integrated.tar","r|") as archive:
+              for item in archive:
+                  name=PurePosixPath(item.name).as_posix()
+                  if name not in selected: continue
+                  assert name not in seen and ".." not in PurePosixPath(name).parts
+                  expected=selected[name]
+                  meta={"type":item.type.decode("ascii"),"mode":item.mode,"uid":item.uid,"gid":item.gid}
+                  if name in regular:
+                      assert item.isfile() and item.size==expected["size"] and 0<item.size<=5_000_000
+                      with archive.extractfile(item) as src:
+                          raw=src.read(item.size+1)
+                      assert len(raw)==item.size
+                      meta.update(size=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+                      assert meta==expected,name
+                      dest=fixed.get(name,"directory-hash/"+name[len(prefix):])
+                      # Explicit byte writes only; no archive extraction or symlink creation.
+                      for root in (Path("system-trust-private"),t/"system-certificate-bytes"):
+                          with (root/dest).open("xb") as out: out.write(raw)
+                  else:
+                      assert item.issym()
+                      meta["link"]=item.linkname
+                      assert meta==expected,name
+                  seen[name]=meta
+          assert seen==selected
+          report={"scope":"SELECTED_REGULAR_CERTIFICATE_BYTES_AND_LINK_METADATA","image_id":(p/"integrated-id.txt").read_text().strip(),"regular_count":len(regular),"link_count":len(links),"inventory":seen,"symlinks_created":False,"trust_modified":False,"release":"HOLD","authorization":"DENY"}
+          (t/"system-certificate-acquisition.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          PY
           python3 - <<'PY'
           import hashlib,json,re,ssl,subprocess
           from pathlib import Path
