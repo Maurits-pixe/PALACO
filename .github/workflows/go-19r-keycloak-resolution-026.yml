@@ -1001,7 +1001,10 @@ jobs:
               for n,row in rows.items():
                   if row["type"]=="2":
                       q=posixpath.normpath(posixpath.join(posixpath.dirname(n),row["link"]))
-                      assert q.startswith(root+"/pem/directory-hash/") and rows[q]["type"]=="0"
+                      aliases={root+"/pem/directory-hash/ca-bundle.crt",root+"/pem/directory-hash/ca-certificates.crt"}
+                      if n in aliases: assert row["link"]=="../tls-ca-bundle.pem" and q==root+"/pem/tls-ca-bundle.pem"
+                      else: assert q.startswith(root+"/pem/directory-hash/") and "/" not in row["link"]
+                      assert rows[q]["type"]=="0"
               (t/f"tree-{v}-inventory.json").write_text(json.dumps(rows,sort_keys=True)+"\n")
               return rows,output
           def pemset(raw):
@@ -1028,7 +1031,9 @@ jobs:
               assert all(len(pemset((base/k).read_bytes()))==1 for k in items)
               assert len(items)==len(set(items.values()))
               assert all(v["type"]=="2" or k in items for k,v in rows.items() if k.startswith(pref))
-              assert {posixpath.normpath(posixpath.join(posixpath.dirname(k),v["link"])) for k,v in rows.items() if k.startswith(pref) and v["type"]=="2"}==set(items)
+              aliases={pref+"ca-bundle.crt",pref+"ca-certificates.crt"}
+              assert all(rows.get(k,{}).get("link")=="../tls-ca-bundle.pem" for k in aliases)
+              assert {posixpath.normpath(posixpath.join(posixpath.dirname(k),v["link"])) for k,v in rows.items() if k.startswith(pref) and v["type"]=="2" and k not in aliases}==set(items)
               return set(items.values())
           assert directory(a,ap)==set(d["tls_pem_fingerprints"]) and directory(b,bp)==expected
           for rel,filename in (("pem/tls-ca-bundle.pem","tls-ca-bundle.pem"),("openssl/ca-bundle.trust.crt","ca-bundle.trust.crt"),("java/cacerts","cacerts")):
