@@ -805,7 +805,7 @@ jobs:
           (p / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           print("blocking_findings=" + str(len(blocking)))
           PY
-      - name: Experiment with distribution-managed root blocklist in separate image
+      - name: Reproduce original trust then regenerate blocked trust in isolated UBI helper
         shell: bash
         run: |
           set -euo pipefail
@@ -839,72 +839,123 @@ jobs:
           (t/"blocklist-plan.json").write_text(json.dumps({"base_image_id":d["image_id"],"certificate_fingerprints":found,"scope":"ADDITIONAL_LOCAL_DISTRUST_EXPERIMENT_G1_G2","release":"HOLD","authorization":"DENY"},indent=2)+"\n")
           PY
           cat > blocklist-context/Dockerfile <<'EOF'
-          FROM palaco-go19r-integrated:026
+          FROM palaco-go19r-integrated:026 AS original
+          FROM registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c AS helper-input
           USER 0
-          COPY --chown=0:0 palaco-G1.pem palaco-G2.pem /etc/pki/ca-trust/source/blocklist/
-          RUN test -x /usr/bin/update-ca-trust && /usr/bin/update-ca-trust extract
-          USER 1000
+          RUN rm -rf /etc/pki/ca-trust /usr/share/pki/ca-trust-source /usr/share/pki/ca-trust-legacy /usr/share/p11-kit /etc/pkcs11
+          COPY --from=original /etc/pki/ca-trust/ /etc/pki/ca-trust/
+          COPY --from=original /usr/share/pki/ca-trust-source/ /usr/share/pki/ca-trust-source/
+          COPY --from=original /usr/share/pki/ca-trust-legacy/ /usr/share/pki/ca-trust-legacy/
+          COPY --from=original /usr/share/p11-kit/ /usr/share/p11-kit/
+          COPY --from=original /usr/bin/update-ca-trust /usr/bin/update-ca-trust
           EOF
           cp blocklist-context/Dockerfile trust-evidence/blocklist-Dockerfile.txt
-          docker build --platform linux/amd64 --network none -t palaco-go19r-blocklist:031 blocklist-context > trust-evidence/blocklist-build.txt 2>&1
-          docker image inspect palaco-go19r-blocklist:031 > trust-evidence/blocklist-image-inspect.json
+          docker build --platform linux/amd64 --network none -t palaco-go19r-trust-helper:032 blocklist-context > trust-evidence/blocklist-build.txt 2>&1
+          docker image inspect palaco-go19r-trust-helper:032 > trust-evidence/trust-helper-inspect.json
+          docker run --rm --network none --entrypoint /bin/bash palaco-go19r-trust-helper:032 -c 'set -euo pipefail; rpm -q p11-kit p11-kit-trust ca-certificates; ldd /usr/bin/trust; /usr/bin/trust --version || /usr/bin/trust --help' > trust-evidence/trust-helper-tools.txt 2>&1
+          helper="$(docker create --network none --entrypoint /bin/true palaco-go19r-trust-helper:032)"
+          trap 'docker rm -f "$helper" palaco-trust-baseline-032 palaco-trust-blocked-032 >/dev/null 2>&1 || true' EXIT
+          docker export "$helper" --output blocklist-private/helper-input.tar
           python3 - <<'PY'
-          import json
-          from pathlib import Path
-          p=Path("probe-evidence");t=Path("trust-evidence")
-          a=json.loads((p/"integrated-inspect.json").read_text())[0]
-          b=json.loads((t/"blocklist-image-inspect.json").read_text())[0]
-          assert a["Id"]!=b["Id"] and b["RootFS"]["Layers"][:len(a["RootFS"]["Layers"])]==a["RootFS"]["Layers"]
-          for k in ("User","Entrypoint","Cmd","Env","WorkingDir","ExposedPorts","Volumes","Healthcheck","StopSignal"):
-              assert a["Config"].get(k)==b["Config"].get(k),k
+          import hashlib,json,tarfile
+          from pathlib import Path,PurePosixPath
+          p=Path("probe-evidence"); t=Path("trust-evidence")
+          fs=json.loads((p/"integrated-filesystem.json").read_text())
+          prefixes=("etc/pki/ca-trust","usr/share/pki/ca-trust-source","usr/share/pki/ca-trust-legacy","usr/share/p11-kit","etc/pkcs11")
+          def selected(n): return n=="usr/bin/update-ca-trust" or any(n==x or n.startswith(x+"/") for x in prefixes)
+          expected={k:v for k,v in fs.items() if selected(k)}
+          actual={}
+          with tarfile.open("blocklist-private/helper-input.tar","r|") as archive:
+              for m in archive:
+                  n=PurePosixPath(m.name).as_posix()
+                  if not selected(n): continue
+                  assert not n.startswith("/") and ".." not in PurePosixPath(n).parts and n not in actual
+                  item={"type":m.type.decode("ascii"),"mode":m.mode,"uid":m.uid,"gid":m.gid}
+                  if m.isfile():
+                      assert m.size<=10_000_000
+                      with archive.extractfile(m) as src: raw=src.read(m.size+1)
+                      assert len(raw)==m.size
+                      item.update(size=m.size,sha256=hashlib.sha256(raw).hexdigest())
+                  elif m.issym() or m.islnk(): item["link"]=m.linkname
+                  else: assert m.isdir(),n
+                  actual[n]=item
+          report={"expected_entries":len(expected),"actual_entries":len(actual),"missing":sorted(set(expected)-set(actual)),"extra":sorted(set(actual)-set(expected)),"changed":sorted(k for k in set(expected)&set(actual) if expected[k]!=actual[k]),"scope":"TRUST_SOURCE_AND_EXISTING_EXTRACTED_TREE_AND_SCRIPT"}
+          (t/"trust-helper-input-reconciliation.json").write_text(json.dumps(report,indent=2)+"\n")
+          assert expected and actual==expected,report
           PY
-          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/java-probe:/probe:ro" --entrypoint java palaco-go19r-blocklist:031 -cp /probe TrustInventory > trust-evidence/blocklist-java-inventory.txt
-          cid="$(docker create --network none --entrypoint /bin/true palaco-go19r-blocklist:031)"
-          trap 'docker rm "$cid" >/dev/null' EXIT
-          docker cp "$cid:/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" blocklist-private/tls.pem
-          docker cp "$cid:/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt" blocklist-private/openssl.pem
+          # Each container starts from the same verified helper input; no helper binaries
+          # or generated trust files are copied into a runtime image in this phase.
+          for variant in baseline blocked; do
+            name="palaco-trust-$variant-032"
+            docker create --name "$name" --network none --entrypoint /bin/bash palaco-go19r-trust-helper:032 -c 'set -euo pipefail; /usr/bin/update-ca-trust extract'
+            if test "$variant" = blocked; then
+              docker cp blocklist-context/palaco-G1.pem "$name:/etc/pki/ca-trust/source/blocklist/palaco-G1.pem"
+              docker cp blocklist-context/palaco-G2.pem "$name:/etc/pki/ca-trust/source/blocklist/palaco-G2.pem"
+            fi
+            docker start -a "$name" > "trust-evidence/helper-$variant-extract.txt" 2>&1
+            test "$(docker inspect --format '{{.State.ExitCode}}' "$name")" = 0
+            mkdir -p "blocklist-private/$variant"
+            for entry in pem/tls-ca-bundle.pem openssl/ca-bundle.trust.crt java/cacerts; do
+              docker cp "$name:/etc/pki/ca-trust/extracted/$entry" "blocklist-private/$variant/${entry##*/}"
+            done
+            chmod 0644 "blocklist-private/$variant/"*
+              for file in "blocklist-private/$variant/"*; do
+              cp "$file" "trust-evidence/helper-$variant-${file##*/}"
+            done
+            docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/java-probe:/probe:ro" -v "$PWD/blocklist-private/$variant/cacerts:/etc/pki/ca-trust/extracted/java/cacerts:ro" --entrypoint java palaco-go19r-integrated:026 -cp /probe TrustInventory > "trust-evidence/helper-$variant-java-inventory.txt"
+            docker inspect "$name" > "trust-evidence/helper-$variant-container.json"
+          done
           python3 - <<'PY'
-          import hashlib,json,re,ssl,subprocess
+          import base64,hashlib,json,re,ssl,subprocess
           from pathlib import Path
           t=Path("trust-evidence"); d=json.loads((t/"system-trust-audit.json").read_text())
           def blocks(raw,label):
               found=re.findall(rb"-----BEGIN "+label+rb"-----\s+[A-Za-z0-9+/=\r\n]+-----END "+label+rb"-----",raw)
               assert found and len(found)==raw.count(b"-----BEGIN "+label+b"-----")==raw.count(b"-----END "+label+b"-----")
               return found
+          def tls_set(raw):
+              rows=[hashlib.sha256(ssl.PEM_cert_to_DER_cert(b.decode("ascii"))).hexdigest() for b in blocks(raw,b"CERTIFICATE")]
+              assert len(rows)==len(set(rows))
+              return set(rows)
           def aux_map(raw):
               out={}
               for b in blocks(raw,b"TRUSTED CERTIFICATE"):
                   der=subprocess.run(["openssl","x509","-outform","DER"],input=b+b"\n",capture_output=True,check=True,timeout=10).stdout
                   fp=hashlib.sha256(der).hexdigest()
                   assert fp not in out
-                  # Preserve exact encoded X509_AUX trust policy of every unrelated cert.
-                  import base64
                   out[fp]=hashlib.sha256(base64.b64decode(b.split(b"\n",1)[1].rsplit(b"-----END",1)[0])).hexdigest()
               return out
-          tls=Path("blocklist-private/tls.pem").read_bytes()
-          aux=Path("blocklist-private/openssl.pem").read_bytes()
-          actual=[hashlib.sha256(ssl.PEM_cert_to_DER_cert(b.decode("ascii"))).hexdigest() for b in blocks(tls,b"CERTIFICATE")]
-          expected=set(d["tls_pem_fingerprints"])-{d["target_fingerprints"]["G1"]}
-          java=[r.split("\t",2)[1] for r in (t/"blocklist-java-inventory.txt").read_text().splitlines() if r.startswith("ISSUER\t")]
-          a,b=aux_map((t/"system-certificate-bytes/openssl.pem").read_bytes()),aux_map(aux)
-          targets=set(d["target_fingerprints"].values())
-          unrelated_before={k:v for k,v in a.items() if k not in targets}
-          unrelated_after={k:v for k,v in b.items() if k not in targets}
-          # Archive candidate bytes even if a conservative equality check fails.
-          (t/"blocklist-tls.pem").write_bytes(tls)
-          (t/"blocklist-openssl.pem").write_bytes(aux)
-          result={"image_id":json.loads((t/"blocklist-image-inspect.json").read_text())[0]["Id"],"tls_count":len(actual),"java_count":len(java),"tls_target_matches":sorted(set(actual)&targets),"java_target_matches":sorted(set(java)&targets),"aux_unrelated_equal":unrelated_before==unrelated_after,"tls_exact_expected":len(actual)==len(set(actual)) and set(actual)==expected,"java_exact_expected":len(java)==len(set(java)) and set(java)==expected,"scope":"BLOCKLIST_EXPERIMENT_NOT_RUNTIME_OR_RELEASE","release":"HOLD","authorization":"DENY"}
-          (t/"blocklist-result.json").write_text(json.dumps(result,indent=2)+"\n")
-          assert result["tls_exact_expected"] and result["java_exact_expected"] and result["aux_unrelated_equal"],result
-          # AUX entries may deliberately persist as distrust records; verify their purposes.
+          def java_set(v):
+              lines=(t/f"helper-{v}-java-inventory.txt").read_text().splitlines()
+              raw=(t/f"helper-{v}-cacerts").read_bytes()
+              assert "TRUSTSTORE_SHA256="+hashlib.sha256(raw).hexdigest() in lines
+              assert "EXPLICIT_TRUSTSTORE=UNSET" in lines and "JSSECACERTS_EXISTS=false" in lines
+              rows=[r.split("\t",2)[1] for r in lines if r.startswith("ISSUER\t")]
+              assert len(rows)==len(set(rows))
+              return set(rows)
+          original_tls=tls_set((t/"system-certificate-bytes/tls.pem").read_bytes())
+          original_aux=aux_map((t/"system-certificate-bytes/openssl.pem").read_bytes())
+          base_tls=tls_set((t/"helper-baseline-tls-ca-bundle.pem").read_bytes())
+          base_aux=aux_map((t/"helper-baseline-ca-bundle.trust.crt").read_bytes())
+          blocked_tls=tls_set((t/"helper-blocked-tls-ca-bundle.pem").read_bytes())
+          blocked_aux=aux_map((t/"helper-blocked-ca-bundle.trust.crt").read_bytes())
+          base_java=java_set("baseline"); blocked_java=java_set("blocked")
+          targets={d["target_fingerprints"][k] for k in ("G1","G2")}
+          expected=original_tls-targets
+          a={k:v for k,v in original_aux.items() if k not in targets}
+          b={k:v for k,v in blocked_aux.items() if k not in targets}
+          result={"scope":"HELPER_REGENERATION_ONLY_NO_CANDIDATE_INSTALL","baseline_tls_equal":base_tls==original_tls,"baseline_aux_equal":base_aux==original_aux,"baseline_java_equals_original_tls":base_java==original_tls,"blocked_tls_exact":blocked_tls==expected,"blocked_java_exact":blocked_java==expected,"blocked_aux_unrelated_exact":a==b,"baseline_tls_count":len(base_tls),"blocked_tls_count":len(blocked_tls),"baseline_java_count":len(base_java),"blocked_java_count":len(blocked_java),"blocked_aux_targets":sorted(set(blocked_aux)&targets),"candidate_modified":False,"release":"HOLD","authorization":"DENY"}
+          (t/"helper-regeneration-result.json").write_text(json.dumps(result,indent=2)+"\n")
+          assert all(result[k] for k in ("baseline_tls_equal","baseline_aux_equal","baseline_java_equals_original_tls","blocked_tls_exact","blocked_java_exact","blocked_aux_unrelated_exact")),result
+          # Exact AUX DER identity alone is not a distrust proof: preserve target purpose data.
           diagnostics=[]
-          for block in blocks(aux,b"TRUSTED CERTIFICATE"):
+          for block in blocks((t/"helper-blocked-ca-bundle.trust.crt").read_bytes(),b"TRUSTED CERTIFICATE"):
               der=subprocess.run(["openssl","x509","-outform","DER"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout
               fp=hashlib.sha256(der).hexdigest()
               if fp in targets:
                   text=subprocess.run(["openssl","x509","-noout","-text"],input=block+b"\n",capture_output=True,check=True,timeout=10).stdout.decode()
                   diagnostics.append({"fingerprint":fp,"openssl_text":text})
-          (t/"blocklist-aux-target-diagnostics.json").write_text(json.dumps(diagnostics,indent=2)+"\n")
+          (t/"helper-blocked-aux-diagnostics.json").write_text(json.dumps(diagnostics,indent=2)+"\n")
           PY
       - name: Preserve mandatory non-authorization and scanner metadata
         if: always()
