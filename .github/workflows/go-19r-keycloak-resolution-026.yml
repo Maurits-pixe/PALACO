@@ -1080,6 +1080,60 @@ jobs:
           (t/"complete-tree-summary.json").write_text(json.dumps({"baseline_entries":len(a),"blocked_entries":len(b),"purpose_counts":purpose,"directory_tls_exact":True,"aux_eight_purposes_rejected":True,"edk2_semantics_verified":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
           PY
           docker commit palaco-trust-blocked-032 palaco-go19r-regenerated-helper:034
+      - name: Independently reconcile EDK2 X509 signature lists before integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,re,ssl,struct,uuid
+          from pathlib import Path
+          t=Path("trust-evidence")
+          root="etc/pki/ca-trust/extracted"
+          x509=uuid.UUID("a5c059a1-94e4-4aa7-87b5-ab155c2bf072").bytes_le
+          g1="40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367"
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def bound(v,n):
+              raw=(t/f"tree-{v}-bytes"/n).read_bytes()
+              inv=json.loads((t/f"tree-{v}-inventory.json").read_text())
+              m=inv[n]
+              assert m["type"]=="0" and m["size"]==len(raw) and m["sha256"]==sha(raw)
+              assert 0<len(raw)<=5_000_000
+              return raw
+          def der_length(raw):
+              assert len(raw)>2 and raw[0]==0x30
+              n=raw[1]
+              if n<128:return 2+n
+              k=n&127
+              assert 0<k<=4 and len(raw)>=2+k and raw[2]!=0
+              n=int.from_bytes(raw[2:2+k],"big")
+              assert n>=128
+              return 2+k+n
+          def efi(raw):
+              i=0; out={}
+              while i<len(raw):
+                  assert len(raw)-i>=28 and raw[i:i+16]==x509
+                  size,header,sig=struct.unpack_from("<III",raw,i+16)
+                  assert header==0 and sig>16 and size>=28+sig and size<=len(raw)-i and (size-28)%sig==0
+                  for p in range(i+28,i+size,sig):
+                      owner=raw[p:p+16];der=raw[p+16:p+sig]
+                      assert der_length(der)==len(der)
+                      fp=sha(der);assert fp not in out
+                      out[fp]=owner.hex()
+                  i+=size
+              assert out and i==len(raw)
+              return out
+          def tls(raw):
+              certs=re.findall(rb"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----",raw)
+              ids=[sha(ssl.PEM_cert_to_DER_cert(c.decode("ascii"))) for c in certs]
+              assert len(ids)==len(set(ids))==raw.count(b"-----BEGIN CERTIFICATE-----")==raw.count(b"-----END CERTIFICATE-----")
+              return set(ids)
+          a,b=[efi(bound(v,root+"/edk2/cacerts.bin")) for v in ("baseline","blocked")]
+          for v,rows in (("baseline",a),("blocked",b)):
+              assert set(rows)==tls(bound(v,root+"/pem/tls-ca-bundle.pem"))
+          assert len(a)==118 and len(b)==117 and set(b)==set(a)-{g1}
+          assert all(a[k]==v for k,v in b.items())
+          (t/"edk2-reconciliation.json").write_text(json.dumps({"baseline":len(a),"blocked":len(b),"removed":g1,"remaining_owner_metadata_equal":True,"scope":"EFI_SIGNATURE_LIST_BYTES_ONLY","firmware_enforcement_tested":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
       - name: Integrate only regenerated trust tree and two exact blocklist files
         shell: bash
         run: |
