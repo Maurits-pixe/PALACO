@@ -887,7 +887,27 @@ jobs:
           # or generated trust files are copied into a runtime image in this phase.
           for variant in baseline blocked; do
             name="palaco-trust-$variant-032"
-            docker create --name "$name" --network none --entrypoint /bin/bash palaco-go19r-trust-helper:032 -c 'set -euo pipefail; /usr/bin/update-ca-trust extract'
+            docker create --name "$name" --network none --entrypoint /bin/bash palaco-go19r-trust-helper:032 -c '
+              set -euo pipefail
+              if test "$1" = blocked; then
+                for d in /etc /etc/pki /etc/pki/ca-trust /etc/pki/ca-trust/source /etc/pki/ca-trust/source/blocklist; do
+                  test -d "$d" && test ! -L "$d"
+                done
+                for cert in palaco-G1.pem palaco-G2.pem; do
+                  f="/etc/pki/ca-trust/source/blocklist/$cert"
+                  test -f "$f" && test ! -L "$f"
+                  test "$(stat -c "%h" -- "$f")" = 1
+                  stat -c "before %n %u %g %a" -- "$f"
+                  chown 0:0 -- "$f"
+                  chmod 0644 -- "$f"
+                  test "$(stat -c "%u:%g:%a" -- "$f")" = 0:0:644
+                  stat -c "after %n %u %g %a" -- "$f"
+                done
+              else
+                test "$1" = baseline
+              fi
+              /usr/bin/update-ca-trust extract
+            ' -- "$variant"
             if test "$variant" = blocked; then
               docker cp blocklist-context/palaco-G1.pem "$name:/etc/pki/ca-trust/source/blocklist/palaco-G1.pem"
               docker cp blocklist-context/palaco-G2.pem "$name:/etc/pki/ca-trust/source/blocklist/palaco-G2.pem"
@@ -972,14 +992,20 @@ jobs:
           def collect(v):
               output=t/f"tree-{v}-bytes"; output.mkdir()
               rows={}
-              proc=subprocess.Popen(["docker","export",f"palaco-trust-{v}-032"],stdout=subprocess.PIPE)
+              # Complete the export first so a validation exception cannot be masked
+              # by SIGPIPE from an interrupted docker export subprocess.
+              archive_path=Path("blocklist-private")/f"tree-{v}-export.tar"
+              subprocess.run(["docker","export",f"palaco-trust-{v}-032","--output",str(archive_path)],check=True)
               try:
-                  with tarfile.open(fileobj=proc.stdout,mode="r|*") as archive:
+                  with tarfile.open(archive_path,mode="r|*") as archive:
                       for m in archive:
                           n=PurePosixPath(m.name).as_posix()
                           if n!=root and not n.startswith(root+"/") and n not in additions: continue
                           assert not n.startswith("/") and ".." not in PurePosixPath(n).parts and n not in rows
-                          assert m.uid==m.gid==0 and not m.mode&0o7000
+                          if m.uid!=0 or m.gid!=0 or m.mode&0o7000 or (n in additions and (not m.isfile() or m.mode!=0o644)):
+                              detail={"variant":v,"path":n,"type":m.type.decode("ascii"),"uid":m.uid,"gid":m.gid,"mode":oct(m.mode)}
+                              (t/f"tree-{v}-metadata-rejection.json").write_text(json.dumps(detail,indent=2)+"\n")
+                              raise ValueError(f"unacceptable certificate tree metadata: {detail}")
                           row={"type":m.type.decode("ascii"),"mode":m.mode,"uid":m.uid,"gid":m.gid}
                           if m.isfile():
                               assert 0<m.size<=5_000_000
@@ -994,9 +1020,11 @@ jobs:
                               row["link"]=m.linkname
                           else: assert m.isdir(),n
                           rows[n]=row
+              except Exception:
+                  (t/f"tree-{v}-partial-inventory.json").write_text(json.dumps(rows,sort_keys=True)+"\n")
+                  raise
               finally:
-                  proc.stdout.close()
-                  if proc.wait()!=0: raise RuntimeError("helper export failed")
+                  archive_path.unlink(missing_ok=True)
               assert rows[root]["type"]=="5"
               for n,row in rows.items():
                   if row["type"]=="2":
