@@ -1502,6 +1502,64 @@ jobs:
           summary={"scope":"ISOLATED_FINAL034_KEYCLOAK_STARTUP_AND_OIDC_DISCOVERY","results":outcomes,"candidate_version":"33.7.2-jre","original_path_retained_for_test":True,"glibc_integrated":True,"truststore_integrated":True,"full_binary_compatibility_verified":False,"production_ready":False,"release":"HOLD","authorization":"DENY"}
           (p/"final034-runtime-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
           PY
+      - name: Reconcile positive start receipts with live execution and negative custody
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          g=Path("guava-evidence");p=Path("probe-evidence")
+          def read(n):return json.loads(n.read_text())
+          def canonical(x):return json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+          def one(n):
+              x=read(n)
+              assert isinstance(x,list) and len(x)==1
+              return x[0]
+          ids=[];images=[];results={}
+          for v,n in (("baseline","integrated"),("candidate","final034")):
+              i=one(p/f"{n}-inspect.json")
+              a=one(g/f"admission040-{v}-prestart.json")
+              b=one(g/f"final034-{v}-container.json")
+              r=read(g/f"admission040-{v}-receipt.json")
+              image_id=(p/f"{n}-id.txt").read_text().strip()
+              assert a["Image"]==b["Image"]==i["Id"]==image_id
+              assert r=={"decision":"ALLOW_ISOLATED_TEST_START","container_id":a["Id"],"image_id":image_id,"inspection_sha256":hashlib.sha256(canonical(a)).hexdigest(),"release":"HOLD","authorization":"DENY","production_admission":False}
+              for k in ("Id","Image","Created","Name","Path","Args","Config","Mounts","RestartCount"):
+                  assert canonical(a[k])==canonical(b[k]),k
+              h1,h2=a["HostConfig"].copy(),b["HostConfig"].copy()
+              for h in (h1,h2):
+                  assert "OomKillDisable" in h and (h["OomKillDisable"] is None or h["OomKillDisable"] is False)
+                  h["OomKillDisable"]=None
+              assert canonical(h1)==canonical(h2)
+              s=b["State"]
+              assert a["State"]["Status"]=="created" and a["State"]["StartedAt"]=="0001-01-01T00:00:00Z"
+              assert s["Status"]=="running" and s["Running"] is True and type(s["Pid"]) is int and s["Pid"]>0 and s["ExitCode"]==0 and s["Error"]==""
+              assert all(s[k] is False for k in ("Paused","Restarting","OOMKilled","Dead"))
+              assert s["StartedAt"]>a["Created"] and s["FinishedAt"]=="0001-01-01T00:00:00Z"
+              assert b["AppArmorProfile"]=="docker-default"
+              net=b["NetworkSettings"]
+              assert net["Ports"]=={} and set(net["Networks"])=={"none"}
+              network=net["Networks"]["none"]
+              assert all(network[k]=="" for k in ("Gateway","IPAddress","MacAddress","IPv6Gateway","GlobalIPv6Address"))
+              assert network["IPPrefixLen"]==network["GlobalIPv6PrefixLen"]==0
+              ids.append(a["Id"]);images.append(image_id)
+              results[v]={"container_id":a["Id"],"image_id":image_id,"prestart_sha256":r["inspection_sha256"],"observed_running":True}
+          assert len(set(images))==2
+          reasons={"java-env":"runtime environment","kc-env":"runtime environment","argument":"command override","mount":"host configuration mismatch"}
+          negatives={}
+          for v,reason in reasons.items():
+              a=one(g/f"admission040-negative-{v}-inspect.json")
+              b=one(g/f"admission043-negative-{v}-postcheck.json")
+              r=read(g/f"admission040-negative-{v}.json")
+              assert canonical(a)==canonical(b) and a["Image"]==images[1]
+              s=a["State"]
+              assert s["Status"]=="created" and s["Running"] is False and s["Pid"]==0 and s["StartedAt"]==s["FinishedAt"]=="0001-01-01T00:00:00Z" and a["RestartCount"]==0
+              assert r=={"decision":"DENY_TEST_START","reason":reason,"release":"HOLD","authorization":"DENY"}
+              ids.append(a["Id"]);negatives[v]={"container_id":a["Id"],"reason":reason,"observed_never_started":True}
+          assert len(set(ids))==6
+          (g/"admission044-continuity.json").write_text(json.dumps({"scope":"ISOLATED_RUNNER_OBSERVED_EXECUTION_ONLY","positive":results,"negative":negatives,"distinct_container_ids":6,"atomic_daemon_enforcement":False,"production_admission":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
       - name: Scan final trust experiment without suppressions
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         env:
