@@ -1,0 +1,87 @@
+{
+  "schema": "palaco.constitutional-release-register.v1",
+  "scope": "DRAFT_REVIEW_ONLY",
+  "source_commit": "b81ef2dfe161551a3589f0579c0c77516770e01a",
+  "source_integrated_run": 50439238900,
+  "source_go13_run": 50439238905,
+  "artifact_id": 17288864920,
+  "artifact_bytes": 5497859,
+  "artifact_sha256": "ce3e17c787262419cfb134660ea8c283489a5857886a050a336ca9d2520d510c",
+  "independent_evidence_canonical_sha256": "a43333a4d3fc958382750b27e760b5d12c3fea2e852fc3a03478177b24380030",
+  "independent_evidence_file_sha256": "353b1b717999e229082ffae71bcef581bd426566879ef6b416cd5ed124505291",
+  "local_release_register_file_sha256": "3e04a8aa3c49655be21cd804c3edf771ff11551dddc9a3d5d47639621a735bed",
+  "governance_snapshot_file_sha256": "91ea155d343de23b6db520be5db98fba0c4eb17c95f40ba379918be297ac2884",
+  "image_config_id": "sha256:a3ac6b60098cf37af61d321d8bca4ee82233dba0b073a5765eaacc2720401860",
+  "registry_manifest_digest": null,
+  "scan_sha256": "3f7864c3717490793b899adf0817acf605f952aef1500e0856e0aa73ea452ee3",
+  "severity_counts": {
+    "CRITICAL": 0,
+    "HIGH": 1,
+    "UNKNOWN": 0,
+    "MEDIUM": 33,
+    "LOW": 33
+  },
+  "remaining_cve": "CVE-2026-91403",
+  "positive_live": 2,
+  "negative_never_started": 4,
+  "distinct_container_ids": 6,
+  "filesystem_inventory_records": 5507,
+  "unrelated_aux_records": 396,
+  "edk2_roots": 117,
+  "legacy_aliases": 8,
+  "legacy_empty_files": 2,
+  "rpm_custody": {
+    "manifest_sha256": "4ad41c3269d6cd516ee69c551d5a329b9796b7f2d7040cce85d1fddf6b7f1479",
+    "records": 7,
+    "non_rpm_bytes_verified": 4,
+    "public_key_fingerprint_verified": true,
+    "original_rpm_bytes_verified": false,
+    "offline_rpm_signatures_verified": false,
+    "permanent_storage": false
+  },
+  "observed_main_head": "b773ba7f8b02a11fc528f47d9481e92a28015e1d",
+  "observed_tag_object": "2604d6f1c89660b22d08605722a6916f321cdd73",
+  "observed_open_issues": [
+    50,
+    51,
+    52,
+    60,
+    64,
+    88,
+    100,
+    101,
+    102
+  ],
+  "observed_rulesets": [
+    {
+      "id": 24590263,
+      "target": "branch",
+      "enforcement": "active",
+      "required_check": "standards-conformance",
+      "integration_id": 15368,
+      "required_approving_review_count": 0
+    },
+    {
+      "id": 22572978,
+      "target": "branch",
+      "enforcement": "active"
+    }
+  ],
+  "tag_ruleset_observed": false,
+  "blockers": [
+    "GO-12I:TAG_RULESET_NOT_OBSERVED",
+    "GO-19:KEYCLOAK_HIGH_CVE-2026-91403",
+    "GO-19:PG17_AND_PG18_OPEN",
+    "INDEPENDENT_HUMAN_ACCEPTANCE_OPEN",
+    "RIO_FUNCTIONAL_AND_PUBLICATION_EVIDENCE_OPEN",
+    "REGISTRY_MANIFEST_DIGEST_MISSING",
+    "INDEPENDENT_OFFLINE_RPM_CUSTODY_UNVERIFIED"
+  ],
+  "new_targeted_tests_passed": 35,
+  "production_admission": false,
+  "atomic_daemon_enforcement": false,
+  "scanner_exception_authorized": false,
+  "release_authorized": false,
+  "release": "HOLD",
+  "authorization": "DENY"
+}
