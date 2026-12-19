@@ -1,0 +1,39 @@
+{
+  "schema": "palaco.go19.default-trust-boundary-evidence.v1",
+  "scope": "ISOLATED_DEFAULT_IMAGE_CONFIGURATION_ONLY",
+  "run_id": 49372986195,
+  "commit": "1cb6b399272635f5d52fbb9f3e1f60cc204a2ae2",
+  "artifact_id": 16799694262,
+  "artifact_bytes": 5462832,
+  "artifact_sha256": "c3d5f478e30c45ea5fdd8b6eece8aa2e00abae692e69f11f54896e107e218e70",
+  "image_config_id": "sha256:7b83631c6ad62237ef9c94acd73517213187318f0ffce640e781b71188dcf4fd",
+  "legacy_files": {
+    "count": 2,
+    "each_size": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "original_bytes_verified": true
+  },
+  "live_aliases_verified": 8,
+  "local_anchors_empty": true,
+  "runtime_configuration": {
+    "exact_default_env_plus_classload_logging": true,
+    "exact_start_dev_args": true,
+    "user": "1000",
+    "readonly_probe_mount_only": true,
+    "network_none": true,
+    "cap_drop_all": true,
+    "no_new_privileges": true,
+    "production_admission_gate_installed": false,
+    "custom_runtime_trust_tested": false
+  },
+  "raw_blocking_findings": 1,
+  "remaining_cve": "CVE-2026-91403",
+  "registry_manifest_digest": null,
+  "external_tls_tested": false,
+  "rio_functional_tested": false,
+  "exception_authorized": false,
+  "scanner_suppressed": false,
+  "release": "HOLD",
+  "authorization": "DENY",
+  "gate": "BLOCKED"
+}

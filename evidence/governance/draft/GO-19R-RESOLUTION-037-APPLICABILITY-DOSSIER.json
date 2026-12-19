@@ -1,0 +1,45 @@
+{
+  "schema": "palaco.go19.applicability-dossier.v1",
+  "scope": "EXPERIMENTAL_IMAGE_DEFAULT_TRUST_ONLY",
+  "run_id": 49368804608,
+  "commit": "26b90f7edbf11140037ef34c15b2440fb22e317e",
+  "artifact_id": 16797543605,
+  "artifact_sha256": "8be770af7ecc50f716a0bb2671eead7697070d84ae81748d121239b287eeef0e",
+  "image_config_id": "sha256:fd980a29ea60c3e7950ee26ad221b85868d7b1fd917a7c2cc8a824d30caf105b",
+  "registry_manifest_digest": null,
+  "scan_sha256": "bc096bde8316ed88de3e9102822344d1cd779a6248ad33b538cb7f13d4c87537",
+  "raw_blocking_findings": 1,
+  "finding": {
+    "cve": "CVE-2026-91403",
+    "package": "java-21-openjdk-headless",
+    "version": "1:21.0.13.1.2-1.2.el9",
+    "severity": "HIGH",
+    "scanner_status": "will_not_fix"
+  },
+  "ca_package": "2026.2.92_v9.0.319-90.3.el9_8",
+  "vendor_references": [
+    "https://access.redhat.com/security/cve/cve-2026-91403",
+    "https://access.redhat.com/security/vulnerabilities/RHSB-2026-012",
+    "https://access.redhat.com/errata/RHSA-2026:88459"
+  ],
+  "root_status": {
+    "emSign Root CA - G1": "EXPLICIT_EIGHT_PURPOSE_DISTRUST",
+    "emSign Root CA - G2": "EXPLICIT_EIGHT_PURPOSE_DISTRUST",
+    "emSign ECC Root CA - G3": "ABSENT",
+    "AAA Certificate Services": "ABSENT"
+  },
+  "java_default_issuers": 117,
+  "legacy_bundle_paths_unassessed": [
+    "usr/share/pki/ca-trust-legacy/ca-bundle.legacy.default.crt",
+    "usr/share/pki/ca-trust-legacy/ca-bundle.legacy.disable.crt"
+  ],
+  "assessment": "SCOPED_TECHNICAL_MITIGATION_EVIDENCE_REVIEW_REQUIRED",
+  "exception_authorized": false,
+  "exception_eligible": false,
+  "scanner_suppressed": false,
+  "external_tls_tested": false,
+  "custom_trust_tested": false,
+  "release": "HOLD",
+  "authorization": "DENY",
+  "gate": "BLOCKED"
+}
