@@ -106,7 +106,7 @@ jobs:
               return o['mediaType']
           
           def redirect_host_allowed(host):
-              return host=='production.cloudflare.docker.com' or (type(host) is str and host.endswith('.r2.cloudflarestorage.com'))
+              return host in ('production.cloudflare.docker.com','production.cloudfront.docker.com')
           
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs): return None
