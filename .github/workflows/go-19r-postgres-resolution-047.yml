@@ -66,8 +66,11 @@ jobs:
           REGISTRY = 'https://registry-1.docker.io/v2/library/postgres/'
           TOKEN = 'https://auth.docker.io/token?service=registry.docker.io&scope=repository%3Alibrary%2Fpostgres%3Apull'
           
+          class AcquisitionError(ValueError):
+              pass
+          
           def require(ok, message):
-              if not ok: raise ValueError(message)
+              if not ok: raise AcquisitionError(message)
           
           def sha(raw): return 'sha256:'+hashlib.sha256(raw).hexdigest()
           
@@ -204,6 +207,9 @@ jobs:
                   return 0
               except urllib.error.HTTPError as error:
                   print('ACQUISITION_BLOCKED HTTP '+str(error.code)+' / HOLD / DENY')
+              except AcquisitionError as error:
+                  # Only static require() messages, never remote values.
+                  print('ACQUISITION_BLOCKED CONTRACT '+str(error)+' / HOLD / DENY')
               except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,OverflowError) as error:
                   # No signed redirect URL, bearer material, or raw provider response in log.
                   print('ACQUISITION_BLOCKED '+type(error).__name__+' / HOLD / DENY')
@@ -211,8 +217,8 @@ jobs:
           
           if __name__=='__main__': raise SystemExit(main())
           PALACO_ACQUIRE047
-          python3 acquire047.py --lane "$LANE" --out evidence/oci
           cp acquire047.py evidence/acquire047.py
+          python3 acquire047.py --lane "$LANE" --out evidence/oci | tee evidence/acquisition.log
       - name: Pull exact candidate and reconcile local image configuration
         shell: bash
         run: |
