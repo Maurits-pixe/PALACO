@@ -127,7 +127,20 @@ jobs:
             work=$(mktemp -d)
             apk_cmd policy "$pkg" > "/out/logs/$pkg-policy.txt" 2>&1 || true
             observed=-; cmp=-; file=-; state=FETCH_FAILED
-            if apk_cmd fetch --output "$work" "$pkg>=$floor" > "/out/logs/$pkg-fetch.txt" 2>&1; then
+            # Fetch exact archive only if the refreshed trusted branch index lists it.
+            # No solver, package installation, edge repository or signature bypass.
+            repo=$(awk -v v="$floor" -v branch="$BRANCH" '
+              $0 == "  " v ":" { match_version=1; next }
+              /^  [^ ]/ { match_version=0 }
+              match_version && ($0=="    https://dl-cdn.alpinelinux.org/alpine/" branch "/main" || $0=="    https://dl-cdn.alpinelinux.org/alpine/" branch "/community") { print $1 }
+            ' "/out/logs/$pkg-policy.txt")
+            case "$repo" in
+              "https://dl-cdn.alpinelinux.org/alpine/$BRANCH/main"|"https://dl-cdn.alpinelinux.org/alpine/$BRANCH/community")
+                printf '%s\n' "$repo/x86_64/$pkg-$floor.apk" > "/out/logs/$pkg-url.txt"
+                ;;
+              *) repo= ;;
+            esac
+            if [ -n "$repo" ] && wget -O "$work/$pkg-$floor.apk" "$repo/x86_64/$pkg-$floor.apk" > "/out/logs/$pkg-fetch.txt" 2>&1; then
               set -- "$work"/*.apk
               if [ "$#" -eq 1 ] && [ -f "$1" ]; then
                 case "$(basename "$1")" in
