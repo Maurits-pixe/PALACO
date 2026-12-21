@@ -153,7 +153,16 @@ jobs:
           done < /plan/packages.txt
           exit "$failed"
           ACQUIRE049
-          docker run --rm --platform linux/amd64 --user 0:0 --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh -e BRANCH -v "$PWD/evidence:/out" -v "$PWD/plan:/plan:ro" "$IMAGE" /plan/acquire.sh
+          cid=$(docker create --platform linux/amd64 --user 0:0 --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh -e BRANCH "$IMAGE" -c 'mkdir -p /out; exec /bin/sh /plan/acquire.sh')
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp plan "$cid:/plan"
+          set +e
+          docker start -a "$cid"
+          run_rc=$?
+          set -e
+          docker cp "$cid:/out/." evidence/
+          test "$run_rc" -eq 0
+          test "$(docker container inspect -f '{{.State.ExitCode}}' "$cid")" -eq 0
       - name: Record exact output manifest
         if: always()
         shell: bash
