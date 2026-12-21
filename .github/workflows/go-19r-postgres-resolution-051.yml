@@ -410,6 +410,7 @@ jobs:
           log="$ev/runtime"
           image_id=$(docker image inspect --platform linux/amd64 -f '{{.Id}}' "$CANDIDATE")
           printf '%s\n' "$image_id" > "$log/image-id.txt"
+          docker image inspect "$CANDIDATE" > "$log/image-root-inspect.json"
           cleanup() {
             if docker container inspect "$name" >/dev/null 2>&1; then
               docker logs "$name" > "$log/final-container.log" 2>&1 || true
@@ -489,11 +490,24 @@ jobs:
           from pathlib import Path
           from candidate050 import need,sha
           EXPECTED=b'1:foundation,2:citadel\n'
-          def verify(files,p,lane,run,attempt,candidate):
+          def image_root(install_log):
+              roots=set(re.findall(rb'exporting manifest list (sha256:[0-9a-f]{64})',install_log))
+              need(len(roots)==1,'unique build root index receipt')
+              return next(iter(roots)).decode()
+          def verify(files,p,lane,run,attempt,candidate,root):
+
               def f(n):return files[n]
               def j(n):return json.loads(f(n))[0]
               ident=f('image-id.txt').decode().strip()
-              need(ident==candidate['Id'],'runtime image identity')
+              need(ident==candidate['Id'] and re.fullmatch(r'sha256:[0-9a-f]{64}',root),'runtime image identity')
+              descriptor=candidate['Descriptor']
+              need(descriptor['digest']==ident and descriptor.get('platform')=={'architecture':'amd64','os':'linux'},'selected manifest descriptor')
+              if 'image-root-inspect.json' in files:
+                  ri=j('image-root-inspect.json')
+                  need(ri['Id'] in (root,ident) and ri['Descriptor']['digest']==ri['Id'],'root index inspect binding')
+              def image_matches(c):
+                  return c['Image']==root and c.get('ImageManifestDescriptor')==descriptor
+
               uid=f('postgres-uid.txt');need(re.fullmatch(rb'[1-9][0-9]*\n',uid) and f('gosu-uid.txt')==uid,'nonroot gosu identity')
               volume=f'palaco051-data-{run}-{attempt}-{lane}'
               name=f'palaco051-{run}-{attempt}-{lane}'
@@ -501,7 +515,7 @@ jobs:
               for phase in ('first','recreated'):
                   c=j(phase+'-inspect.json')
                   cid=f(phase+'-container-id.txt').decode().strip()
-                  need(re.fullmatch(r'[0-9a-f]{64}',cid) and c['Id']==cid and c['Image']==ident and cid not in seen,'container identity / recreation');seen.add(cid)
+                  need(re.fullmatch(r'[0-9a-f]{64}',cid) and c['Id']==cid and image_matches(c) and cid not in seen,'container identity / recreation');seen.add(cid)
                   need(c['Name']=='/'+name and c['State']['Running'] is True,'running container')
                   h=c['HostConfig']
                   need(h['NetworkMode']=='none' and h['Privileged'] is False and h.get('PortBindings') in ({},None) and h.get('PublishAllPorts') is False,'network/port isolation')
@@ -515,14 +529,14 @@ jobs:
                   need(f(phase+'-gosu-sha256.txt').decode().split()[0]==p['gosu']['sha'][7:],'runtime gosu bytes')
               for phase,cid in (('stopped',f('first-container-id.txt')),('final-stopped',f('recreated-container-id.txt'))):
                   c=j(phase+'-inspect.json')
-                  need(c['Id']==cid.decode().strip() and c['Image']==ident and c['State']['Running'] is False and c['State']['ExitCode']==0,'clean shutdown')
+                  need(c['Id']==cid.decode().strip() and image_matches(c) and c['State']['Running'] is False and c['State']['ExitCode']==0,'clean shutdown')
               for n in ('transactions.txt','restored.txt','persistent.txt','persistent-restore.txt'):need(f(n)==EXPECTED,'synthetic data mismatch: '+n)
               dump=f('synthetic-backup.dump');need(5<len(dump)<=1024*1024 and dump[:5]==b'PGDMP','custom-format backup')
               need(f('removed-volume.txt')==(volume+'\n').encode() and f('completed.txt')==b'SYNTHETIC_RUNTIME_EXECUTED\n','cleanup receipt')
-              return {'state':'SYNTHETIC_RUNTIME_CONTRACT_RECONCILED','image_id':ident,'nonroot_uid':int(uid),'container_ids':sorted(seen),'backup_sha256':sha(dump),'checks':['gosu_nonroot','entrypoint_nonroot','socket_only','commit_rollback','backup_restore','container_recreation','persistent_original','persistent_restore','clean_shutdown','volume_cleanup'],'release':'HOLD','authorization':'DENY'}
+              return {'state':'SYNTHETIC_RUNTIME_CONTRACT_RECONCILED','image_id':ident,'root_index_id':root,'root_inspect_present':'image-root-inspect.json' in files,'nonroot_uid':int(uid),'container_ids':sorted(seen),'backup_sha256':sha(dump),'checks':['gosu_nonroot','entrypoint_nonroot','socket_only','commit_rollback','backup_restore','container_recreation','persistent_original','persistent_restore','clean_shutdown','volume_cleanup'],'release':'HOLD','authorization':'DENY'}
           if __name__=='__main__':
               ev=Path('evidence');files={p.name:p.read_bytes() for p in (ev/'runtime').iterdir() if p.is_file()}
-              r=verify(files,json.loads(Path('plan.json').read_text()),(ev/'lane.txt').read_text().strip(),(ev/'source-run.txt').read_text().strip(),(ev/'source-attempt.txt').read_text().strip(),json.loads((ev/'candidate-inspect.json').read_text())[0])
+              r=verify(files,json.loads(Path('plan.json').read_text()),(ev/'lane.txt').read_text().strip(),(ev/'source-run.txt').read_text().strip(),(ev/'source-attempt.txt').read_text().strip(),json.loads((ev/'candidate-inspect.json').read_text())[0],image_root((ev/'install.log').read_bytes()))
               (ev/'runtime-receipt.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
           PALACORUNTIMEVERIFY051
           cp runtime_verify051.py evidence/runtime_verify051.py
