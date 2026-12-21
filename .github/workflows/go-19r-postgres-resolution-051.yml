@@ -1,0 +1,563 @@
+name: GO-19R Resolution 051 runtime compatibility and delta custody
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-postgres-resolution-051.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - lane: pg17-a323
+            plan: |
+              {"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17415442210,"lane":"pg17-a323","run":50748023058,"sha":"sha256:116d8ec3676568597ae917794b80d2f4a75ab0ded8ee9a7eea64c11b22331c07","size":4275604},"config":"sha256:63fb01dbab2f21a30c1188f6b05319df39b786a5845a5541299ed0dc3ed5bc69","diffids":["sha256:54ea9baa1bbd7651dbda5c61569dad60fa601c73e5b784e154e8ba0f314e84fd","sha256:0cfba55e1d462f4d5d1f4be0a030818d3bf5836fce540aa153486c5157d59ef9","sha256:d95c4d3b017db828e63f54b9fbb24de0a074cfee6374d9dec52f0911a788a73d","sha256:4f3c1a49f345ce1f754f0150fe636cc1ea1e98bbe0717cc0734df7f486703c5b","sha256:9a7c927da34dc51e6d9d65e144cac1cbac861d41679d75e080a44bfcb0602131","sha256:078d5cb590b154f71e840b2b2f36218b517cb5830f6028f95b84671990aaedcf","sha256:ddffb0e0ad592ede6be95dfe327b83a624d8446e8d3a6fd83c1e1e78b6633977","sha256:a1828d4194a7ad29b7e76b8278d7398fb163a4f266e4af2a95a623463695451d","sha256:17f6d643abe27df746179bb9ab2eb162636f708be9ff01c92951ab25bf1a3231","sha256:ee1bfd09d21cfa264752e97bb530d1c7da650ff7c14ba46d461404526d0571c7"],"gosu":{"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17414219094,"lane":"gosu","run":50748023058,"sha":"sha256:5bc312e6481d67be1596c84b6146d3be8659c5ea3d7ebbd3a1f37863dc0d7485","size":1777020},"bytes":2840132,"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"image":"postgres:17.11-alpine3.23@sha256:05aa77262db9277fde6374bb2f901c9604b8a9373029e1a7993440c6aae48736","keys":{"alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub":"sha256:9c102bcc376af1498d549b77bdbfa815ae86faa1d2d82f040e616b18ef2df2d4","alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub":"sha256:12f899e55a7691225603d6fb3324940fc51cd7f133e7ead788663c2b7eecb00c","alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub":"sha256:207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f"},"packages":{"busybox":{"arch":"x86_64","bytes":505124,"sha":"sha256:fa7fad070289ba79cc3c776f0f4155213a9dc004832ffea9bb8a780ca37ed163","version":"1.37.0-r34"},"busybox-binsh":{"arch":"noarch","bytes":1565,"sha":"sha256:c05e9ff1e83dcaafa69e8b2cddd20d14333efd261b21942cd25eae91b73c6ec4","version":"1.37.0-r34"},"krb5-libs":{"arch":"x86_64","bytes":767569,"sha":"sha256:094a628d0b12a9770aad1aca555e9f50da479995fbf07fdccd9978e90ad65ea3","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981270,"sha":"sha256:e36330f81a5177dcb9d77d14ea8a19563269a45d5bf7e8f8b6f4d54d4a51f86f","version":"3.5.10-r0"},"libssl3":{"arch":"x86_64","bytes":383417,"sha":"sha256:789b9a61675f4c0318818a892b3d5764837d3e9d72683cd86b92d392385c4fa3","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495897,"sha":"sha256:53cd72242e178e4887431abaf6c04f21307f406d578781f290f691569e8c7f0a","version":"2.13.9-r2"},"libxslt":{"arch":"x86_64","bytes":129875,"sha":"sha256:0469e5c1ebc5f9d07c260f403b8bc7faaf65f8672a1f113fda9d34ab5b6701a0","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4681,"sha":"sha256:3b9f089cdf83b7191dd3f78ddfdc164d9e2f877df08948b712d91a95c2badc26","version":"1.37.0-r34"}},"platform_manifest":"sha256:2c42c21a8909d1b656ac93348db2862b6bad38091a9b0d3d1485479465802013"}
+          - lane: pg17-a324
+            plan: |
+              {"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17414733459,"lane":"pg17-a324","run":50748023058,"sha":"sha256:c1b6702264927db0fabb82d01f9a9a7e42766847574bc4ff7bcdace00f284235","size":4275668},"config":"sha256:ab20e934b27ba3ff927c1b4c9ff8cf6c32f315f743efe68dd3441182a87fb085","diffids":["sha256:75c137aedfb2760f88629236cb7b797630aed0c3d91d626d1d1bb694878fc2ba","sha256:a46a3bafcb603dc97670597201246506f98e5a6372d6dd6bff95fbe82c2daaaf","sha256:957d26e53b1ed5152079038cf0de8c6d0bd52a816ad3e20cc4cdbd7cd55bf9d8","sha256:b9f6ca12141f3136dbd518d2a9ed11e7129b12951b8984be8a9477e064048831","sha256:fa51465d1f6a9413b09529e99f73b7154a15db7457fcc0fe0a11f875d919212f","sha256:b2711a83336c81a02ba25e3c640502b1a00e597add8ac44ef3231ca00cf46f48","sha256:9087553371de5b60cd2b27440cc4d6ee9da8bb1db1e9cf4cd684f8c91ffa5ef5","sha256:65a170ef4c1b8d8abe86b5f7b0ccc2f643f2d4f347545125b4d3632c409e136b","sha256:1da1a2dfe2071240acddfd3e74e462ce03490d59416a4cb3eef8e48a8b3ca37b","sha256:3936a53132a14ee4a433e0b6c5185bc6df36fb0b2b61196cf97890bdd7fa85de"],"gosu":{"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17414219094,"lane":"gosu","run":50748023058,"sha":"sha256:5bc312e6481d67be1596c84b6146d3be8659c5ea3d7ebbd3a1f37863dc0d7485","size":1777020},"bytes":2840132,"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"image":"postgres:17.11-alpine3.24@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b","keys":{"alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub":"sha256:9c102bcc376af1498d549b77bdbfa815ae86faa1d2d82f040e616b18ef2df2d4","alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub":"sha256:12f899e55a7691225603d6fb3324940fc51cd7f133e7ead788663c2b7eecb00c","alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub":"sha256:207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f"},"packages":{"busybox":{"arch":"x86_64","bytes":505165,"sha":"sha256:a3b1ce37f7196f6996a01815b530cbabbef2240880d453302b5a6e5bc9f24dc2","version":"1.37.0-r35"},"busybox-binsh":{"arch":"noarch","bytes":1567,"sha":"sha256:be137b9cc3e728ce2535d1f32eaeb7700865e7595562c61a2962913e21bf7b6e","version":"1.37.0-r35"},"krb5-libs":{"arch":"x86_64","bytes":767566,"sha":"sha256:3a900c49c9e56dd4350f53cc8bf906b7d92aaa95b7f7467d677329bce8dd01c5","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981271,"sha":"sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817","version":"3.5.10-r0"},"libssl3":{"arch":"x86_64","bytes":383411,"sha":"sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495894,"sha":"sha256:b7d56295eab909875e724992b53ccc242fa792b40d682f303595f958a97b0224","version":"2.13.9-r5"},"libxslt":{"arch":"x86_64","bytes":129876,"sha":"sha256:40e6cc7d09ce1e69421c2b37e1da4e9afef486843f21c3a79339cd6d93c1c617","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4685,"sha":"sha256:80d68aab6e9dbab419e3c0b1db4ad09ba3bd383fcb70661508fc2f1a2625bbcf","version":"1.37.0-r35"}},"platform_manifest":"sha256:e4cb93687b062cd25a0e8f672d85a7708235009d70d31f8a7698d9370092a9c4"}
+          - lane: pg18-a323
+            plan: |
+              {"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17415006852,"lane":"pg18-a323","run":50748023058,"sha":"sha256:6c5b55384118c458a032b65efbc72b40869fab6819bb9804e0171f0b8b9a8c5d","size":5068907},"config":"sha256:6a7f7cd6ec4a7e5364e98cfcafb0a5c07f6284ed222a0710ac730f4983da154e","diffids":["sha256:54ea9baa1bbd7651dbda5c61569dad60fa601c73e5b784e154e8ba0f314e84fd","sha256:a829e3edf8611056819196ed14969082fc17c726ca8ec4220f7c1e7169a321b3","sha256:73d603544781f8d14e4577d7c9e7c9e08e99a29ead0beb69f4798d600143fa93","sha256:500327caf3ad7293c2ac51a96f74e894bfe2bc1900107e50d53fd9dd0d061bc5","sha256:7f1761239e7c83164473067034599818c976d822a5c3885bd300e63b59e01a94","sha256:43c2081a6a82c5bae372c407ca4cccd079ced4444b599ac72d59cb6b4a85313e","sha256:37642f9cc7a390050b8aa0d16fc77d894782743f540cde9351262e5be026e88b","sha256:2628e5b494f9bb9644bbac4c7cbf5cd39d04252b5bb7e5431567d3bf4e914c1e","sha256:9d79908a9b39fd788bb9c8a6aa54e002f2f434a5177f1ee8c858d61b4613b63b"],"gosu":{"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17414219094,"lane":"gosu","run":50748023058,"sha":"sha256:5bc312e6481d67be1596c84b6146d3be8659c5ea3d7ebbd3a1f37863dc0d7485","size":1777020},"bytes":2840132,"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"image":"postgres:18.6-alpine3.23@sha256:1a0c23d53c1ad77468c8653fa6eed4f4105cfbef9e6f027bc1dfeb16949a8c29","keys":{"alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub":"sha256:9c102bcc376af1498d549b77bdbfa815ae86faa1d2d82f040e616b18ef2df2d4","alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub":"sha256:12f899e55a7691225603d6fb3324940fc51cd7f133e7ead788663c2b7eecb00c","alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub":"sha256:207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f"},"packages":{"brotli-libs":{"arch":"x86_64","bytes":429434,"sha":"sha256:cf3dc08928958bb42fe71c07a179ca33adb9e2c341daa29d88777061956d84f5","version":"1.2.1-r0"},"busybox":{"arch":"x86_64","bytes":505124,"sha":"sha256:fa7fad070289ba79cc3c776f0f4155213a9dc004832ffea9bb8a780ca37ed163","version":"1.37.0-r34"},"busybox-binsh":{"arch":"noarch","bytes":1565,"sha":"sha256:c05e9ff1e83dcaafa69e8b2cddd20d14333efd261b21942cd25eae91b73c6ec4","version":"1.37.0-r34"},"krb5-libs":{"arch":"x86_64","bytes":767569,"sha":"sha256:094a628d0b12a9770aad1aca555e9f50da479995fbf07fdccd9978e90ad65ea3","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981270,"sha":"sha256:e36330f81a5177dcb9d77d14ea8a19563269a45d5bf7e8f8b6f4d54d4a51f86f","version":"3.5.10-r0"},"libcurl":{"arch":"x86_64","bytes":364575,"sha":"sha256:d35e08ce3bafbcaf1a68512ac31483bd93e795ad5e8d8bfd76ada3106d81b569","version":"8.23.0-r0"},"libssl3":{"arch":"x86_64","bytes":383417,"sha":"sha256:789b9a61675f4c0318818a892b3d5764837d3e9d72683cd86b92d392385c4fa3","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495897,"sha":"sha256:53cd72242e178e4887431abaf6c04f21307f406d578781f290f691569e8c7f0a","version":"2.13.9-r2"},"libxslt":{"arch":"x86_64","bytes":129875,"sha":"sha256:0469e5c1ebc5f9d07c260f403b8bc7faaf65f8672a1f113fda9d34ab5b6701a0","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4681,"sha":"sha256:3b9f089cdf83b7191dd3f78ddfdc164d9e2f877df08948b712d91a95c2badc26","version":"1.37.0-r34"}},"platform_manifest":"sha256:dd504ba15d335bb17f83ed48a75899501be82726126a691f597fb91e1e505373"}
+          - lane: pg18-a324
+            plan: |
+              {"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17415366473,"lane":"pg18-a324","run":50748023058,"sha":"sha256:dfba514a2e99541a1af3b0926fc924c80495f7efd49c20c7feb55ab57293569a","size":5069061},"config":"sha256:57b23a0326ee442e83b3d3fa027c5a148be0a392d7c91d1ca4e1e70131ee859a","diffids":["sha256:75c137aedfb2760f88629236cb7b797630aed0c3d91d626d1d1bb694878fc2ba","sha256:4d0273c37bdc514fffff95149ce8785621655581d2c069a31cf3038e08c308fa","sha256:364b86e7bc378a980468461c9c7fa8f825d173bbd7b512ad62757fee133eb7e6","sha256:81000a837ae268cccacb50c4ac69341aa6eaf11dbc1baba83ebb829c87299ae2","sha256:d948599f0e747cf5ceeb3302b4a67fde5edd06abbe9f61fd4d4e2fe4e4980294","sha256:26a545bd361b13e34447f803d18a6244c5bfcbb929135528c39d55c90e22d75b","sha256:7ca201ad0f726c7eaf249399e04994c30e26d3c9e06e43d6b371e3b25f8630bc","sha256:2343fb8f16ceba7c1a809c8517142814afe99462036a7aa83ef784bbb3312ad4","sha256:ac355b2037545737428ed497d5706127f23722edfa2f5f6d9ac7a75fd30d75c6"],"gosu":{"anchor":{"attempt":1,"commit":"899a5a0c4f3f6d6ac3cf59bac85c20a7a4f5b20f","id":17414219094,"lane":"gosu","run":50748023058,"sha":"sha256:5bc312e6481d67be1596c84b6146d3be8659c5ea3d7ebbd3a1f37863dc0d7485","size":1777020},"bytes":2840132,"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"image":"postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5","keys":{"alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub":"sha256:9c102bcc376af1498d549b77bdbfa815ae86faa1d2d82f040e616b18ef2df2d4","alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub":"sha256:12f899e55a7691225603d6fb3324940fc51cd7f133e7ead788663c2b7eecb00c","alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub":"sha256:207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f"},"packages":{"brotli-libs":{"arch":"x86_64","bytes":429435,"sha":"sha256:62a7e37e43bbfc1f8525a00ad2125fd5897135dc93b849733884cb78ffd8e26c","version":"1.2.1-r0"},"busybox":{"arch":"x86_64","bytes":505165,"sha":"sha256:a3b1ce37f7196f6996a01815b530cbabbef2240880d453302b5a6e5bc9f24dc2","version":"1.37.0-r35"},"busybox-binsh":{"arch":"noarch","bytes":1567,"sha":"sha256:be137b9cc3e728ce2535d1f32eaeb7700865e7595562c61a2962913e21bf7b6e","version":"1.37.0-r35"},"krb5-libs":{"arch":"x86_64","bytes":767566,"sha":"sha256:3a900c49c9e56dd4350f53cc8bf906b7d92aaa95b7f7467d677329bce8dd01c5","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981271,"sha":"sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817","version":"3.5.10-r0"},"libcurl":{"arch":"x86_64","bytes":364567,"sha":"sha256:1f70ca404818805a6465b615bbfe84ef861488a963d7e630108ebd7fbaa51665","version":"8.23.0-r0"},"libssl3":{"arch":"x86_64","bytes":383411,"sha":"sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495894,"sha":"sha256:b7d56295eab909875e724992b53ccc242fa792b40d682f303595f958a97b0224","version":"2.13.9-r5"},"libxslt":{"arch":"x86_64","bytes":129876,"sha":"sha256:40e6cc7d09ce1e69421c2b37e1da4e9afef486843f21c3a79339cd6d93c1c617","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4685,"sha":"sha256:80d68aab6e9dbab419e3c0b1db4ad09ba3bd383fcb70661508fc2f1a2625bbcf","version":"1.37.0-r35"}},"platform_manifest":"sha256:3b0ef735388b2cb097fc29b8bb421d86d57d0ddbe7aa1fbd6493e06d65028503"}
+    env:
+      LANE: ${{ matrix.lane }}
+      PLAN: ${{ matrix.plan }}
+      CANDIDATE: palaco-go13-${{ matrix.lane }}:resolution051-${{ github.sha }}
+    steps:
+      - name: Materialize exact 049 evidence from read-only artifact endpoint
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence context
+          printf 'HOLD / DENY\n' > evidence/authorization.txt
+          printf '%s\n' "$GITHUB_SHA" > evidence/source-commit.txt
+          printf '%s\n' "$GITHUB_RUN_ID" > evidence/source-run.txt
+          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > evidence/source-attempt.txt
+          printf '%s\n' "$LANE" > evidence/lane.txt
+          printf '%s\n' "$PLAN" > plan.json
+          cp plan.json evidence/input-plan.json
+          cat > candidate050.py <<'PALACO050'
+          """Offline-input and candidate image contract verifier; no release authority."""
+          import hashlib,io,json,re,stat,tarfile,zipfile,sys
+          from pathlib import Path
+          MAXZIP=32*1024**2
+          def need(ok,msg):
+              if not ok:raise ValueError(msg)
+          def sha(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
+          def json_load(p):return json.loads(Path(p).read_text())
+          def blob(b,n,h):need(len(b)==n and sha(b)==h,'exact byte identity')
+          def unpack(path,a):
+              raw=Path(path).read_bytes();blob(raw,a['size'],a['sha'])
+              files={};seen=set()
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  rows=z.infolist();need(len(rows)<=200 and sum(r.file_size for r in rows)<=128*1024**2,'ZIP bounds')
+                  for r in rows:
+                      n=r.filename
+                      need(n not in seen and not r.flag_bits&1,'duplicate/encrypted ZIP');seen.add(n)
+                      need(re.fullmatch(r'[A-Za-z0-9@+_.-]+(?:/[A-Za-z0-9@+_.-]+)*/?',n) and all(t not in ('.','..') for t in n.rstrip('/').split('/')),'ZIP path')
+                      if r.is_dir():continue
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG),'ZIP nonregular')
+                      files[n]=z.read(r)
+              checked=set()
+              for line in files['SHA256SUMS'].decode().splitlines():
+                  m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9@+_./-]+)',line);need(m is not None,'manifest syntax')
+                  h,n=m.groups();need(n in files and n not in checked and n!='SHA256SUMS' and sha(files[n])[7:]==h,'manifest byte binding');checked.add(n)
+              need(checked==set(files)-{'SHA256SUMS'},'manifest coverage')
+              for k,v in [('source-commit.txt',a['commit']),('source-run.txt',str(a['run'])),('source-attempt.txt',str(a['attempt'])),('lane.txt',a['lane']),('authorization.txt','HOLD / DENY')]:
+                  need(files[k]==(v+'\n').encode(),'prior run identity')
+              return files
+
+          def stage(p,apkzip,gosuzip,out):
+              af=unpack(apkzip,p['anchor']);gf=unpack(gosuzip,p['gosu']['anchor'])
+              expected=set();entries={}
+              for pkg, v in p['packages'].items():
+                  n=f'{pkg}-{v["version"]}.apk'
+                  need(re.fullmatch(r'[a-z0-9+_.-]+\.apk',n),'package filename')
+                  b=af['apks/'+n];blob(b,v['bytes'],v['sha']);expected.add('apks/'+n);entries[n]=b
+              need(expected=={n for n in af if n.startswith('apks/')},'unexpected APK')
+              need({k[5:]:sha(v) for k,v in af.items() if k.startswith('keys/')}==p['keys'],'prior key inventory')
+              g=gf['gosu'];blob(g,p['gosu']['bytes'],p['gosu']['sha']);entries['gosu']=g
+              out=Path(out);out.mkdir(exist_ok=False);(out/'apks').mkdir();(out/'keys').mkdir()
+              for n,b in entries.items():(out/('apks/'+n if n.endswith('.apk') else n)).write_bytes(b)
+              for k in p['keys']:(out/'keys'/k).write_bytes(af['keys/'+k])
+              return {'state':'EXACT_ACQUIRED_BYTES_STAGED','apk_count':len(expected),'release':'HOLD','authorization':'DENY'}
+
+          def inspect_base(p,i):
+              root=p['image'].split('@')[1]
+              need(i['Os']=='linux' and i['Architecture']=='amd64','base platform')
+              need(i['Id'] in (root,p['platform_manifest'],p['config']),'base object identity')
+              need(any(x in i['RepoDigests'] for x in ('postgres@'+root,'docker.io/library/postgres@'+root,'library/postgres@'+root)),'base repository digest')
+              need(i['RootFS']['Layers']==p['diffids'],'base DiffIDs')
+
+          def installed(raw):
+              rows={}
+              for block in raw.decode().strip().split('\n\n'):
+                  fields={}
+                  for ln in block.splitlines():
+                      if ln[:2] in ('P:','V:','A:'):
+                          need(ln[0] not in fields,'duplicate APK identity');fields[ln[0]]=ln[2:]
+                  need(set(fields)=={'P','V','A'} and fields['P'] not in rows,'invalid APK inventory')
+                  rows[fields['P']]=(fields['V'],fields['A'])
+              return rows
+
+          def compare_packages(p,b,c):
+              before,after=installed(b),installed(c)
+              need(set(before)==set(after),'unexpected addition/removal')
+              delta={k for k in before if before[k]!=after[k]}
+              need(delta==set(p['packages']),'unexpected or missing package changes')
+              for k,v in p['packages'].items():
+                  need(after[k][0]==v['version'] and after[k][1]==v['arch'] and before[k][1] in ('x86_64','noarch'),'installed package exact version or architecture')
+              return {'before_count':len(before),'after_count':len(after),'changes':{k:{'before':before[k][0],'after':after[k][0],'before_arch':before[k][1],'after_arch':after[k][1]} for k in sorted(delta)}}
+
+          CONFIG_FIELDS=('User','Env','Entrypoint','Cmd','WorkingDir','Volumes','ExposedPorts','StopSignal','Healthcheck','Labels','OnBuild','Shell')
+          def inspect_candidate(p,b,c):
+              inspect_base(p,b)
+              need(c['Os']=='linux' and c['Architecture']=='amd64','candidate platform')
+              layers=c['RootFS']['Layers'];need(layers[:len(p['diffids'])]==p['diffids'] and len(layers)==len(p['diffids'])+1,'candidate layer ancestry')
+              for k in CONFIG_FIELDS:need(b['Config'].get(k)==c['Config'].get(k),'runtime config changed: '+k)
+              return layers
+
+          def export_config(path,tag,inspect):
+              with tarfile.open(path,'r:') as t:
+                  members=t.getmembers();need(len(members)<500 and len({m.name for m in members})==len(members),'image archive member bound')
+                  def read(n,limit=8*1024**2):
+                      x=t.getmember(n);need(x.isfile() and x.size<=limit,'image metadata member');return t.extractfile(x).read()
+                  m=json.loads(read('manifest.json'));need(type(m) is list and len(m)==1 and m[0].get('RepoTags')==[tag],'export exact tag')
+                  name=m[0]['Config'];need(re.fullmatch(r'(?:blobs/sha256/)?[a-f0-9]{64}(?:\.json)?',name),'config member name')
+                  raw=read(name);digest=sha(raw);need(name.rsplit('/',1)[-1].removesuffix('.json')==digest[7:],'export config bytes')
+                  config=json.loads(raw);need(config['architecture']=='amd64' and config['os']=='linux' and config['rootfs']['diff_ids']==inspect['RootFS']['Layers'],'export config/platform')
+                  need(len(m[0]['Layers'])==len(inspect['RootFS']['Layers']),'export layer count')
+                  # Docker may expose a config ID or the manifest ID. In the latter case
+                  # bind the manifest object's exact bytes to the config and layer descriptors.
+                  if inspect['Id']!=digest:
+                      ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'inspect digest')
+                      mr=read('blobs/sha256/'+ident[7:]);need(sha(mr)==ident,'inspect manifest bytes')
+                      md=json.loads(mr);need(md['config']['digest']==digest and md['config']['size']==len(raw),'manifest config binding')
+                      need(len(md['layers'])==len(m[0]['Layers']),'manifest layer count')
+                  return raw
+
+          def scan_summary(p,config,scan):
+              need(scan.get('SchemaVersion')==2,'scanner schema')
+              m=scan['Metadata'];cfg=json.loads(config);diffids=cfg['rootfs']['diff_ids']
+              need(m['DiffIDs']==diffids,'scan DiffID mismatch')
+              need(m['ImageID']==sha(config),'scan config ID mismatch')
+              observed=m['ImageConfig'];expect=json.loads(config)
+              # Trivy serializes history timestamps to seconds in known 048 reports.
+              for a,b in zip(expect.get('history',[]),observed.get('history',[])):
+                  t=a.get('created')
+                  if type(t) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z',t) and b.get('created')==t.split('.')[0]+'Z':a['created']=b['created']
+              need(expect==observed,'scanner config projection')
+              need(scan.get('Trivy',{}).get('Version')=='0.76.0','scanner version')
+              res=scan['Results'];need(type(res) is list and res,'scanner results')
+              os_rows=[r for r in res if r.get('Class')=='os-pkgs' and r.get('Type')=='alpine']
+              need(len(os_rows)==1,'Alpine scan inventory')
+              pkgs=os_rows[0].get('Packages');need(type(pkgs) is list,'scanner package inventory absent')
+              for k,v in p['packages'].items():
+                  hits=[q for q in pkgs if q.get('Name')==k];need(len(hits)==1 and hits[0].get('Version')==v['version'],'scanner installed version: '+k)
+              counts={k:0 for k in ('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')};gosu=[]
+              for row in res:
+                  for v in row.get('Vulnerabilities') or []:
+                      sev=v['Severity'];need(sev in counts,'unknown severity label');counts[sev]+=1
+                      if row.get('Target')=='usr/local/bin/gosu' and sev in ('CRITICAL','HIGH','UNKNOWN'):gosu.append(v['VulnerabilityID'])
+              return {'counts':counts,'blocking_count':sum(counts[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'gosu_blocking_count':len(gosu),'release':'HOLD','authorization':'DENY'}
+
+          def main():
+              op=sys.argv[1];p=json_load('plan.json');ev=Path('evidence')
+              if op=='stage':
+                  r=stage(p,'apk.zip','gosu.zip','context/inputs')
+              elif op=='base':
+                  inspect_base(p,json_load(ev/'base-inspect.json')[0]);r={'base_verified':True}
+              elif op=='candidate':
+                  b=json_load(ev/'base-inspect.json')[0];c=json_load(ev/'candidate-inspect.json')[0]
+                  layers=inspect_candidate(p,b,c)
+                  r=compare_packages(p,(ev/'base-installed.txt').read_bytes(),(ev/'candidate-installed.txt').read_bytes())
+                  need((ev/'candidate-gosu-sha256.txt').read_text().split()[0]==p['gosu']['sha'][7:],'installed gosu bytes')
+                  need((ev/'base-entrypoint-sha256.txt').read_bytes()==(ev/'candidate-entrypoint-sha256.txt').read_bytes(),'entrypoint changed')
+                  need((ev/'base-postgres-version.txt').read_bytes()==(ev/'candidate-postgres-version.txt').read_bytes(),'postgres version changed')
+                  need((ev/'base-psql-version.txt').read_bytes()==(ev/'candidate-psql-version.txt').read_bytes(),'psql version changed')
+                  need(b'not found' not in (ev/'candidate-ldd.txt').read_bytes() and (ev/'candidate-ldd.txt').stat().st_size>0,'unresolved postgres linkage')
+                  raw=export_config('candidate-image.tar',sys.argv[2],c);(ev/'candidate-config.json').write_bytes(raw)
+                  r.update(config_digest=sha(raw),diffids=layers,candidate_tag=sys.argv[2],state='OFFLINE_INSTALL_CONTRACT_VERIFIED')
+              elif op=='scan':
+                  r=scan_summary(p,(ev/'candidate-config.json').read_bytes(),json_load(ev/'scan.json'))
+              else:raise ValueError('operation')
+              r.update(release='HOLD',authorization='DENY')
+              (ev/(op+'-receipt.json')).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          if __name__=='__main__':main()
+          PALACO050
+          cp candidate050.py evidence/candidate050.py
+          apk_id=$(python3 -c 'import json;print(json.load(open("plan.json"))["anchor"]["id"])')
+          gosu_id=$(python3 -c 'import json;print(json.load(open("plan.json"))["gosu"]["anchor"]["id"])')
+          for pair in "apk:$apk_id" "gosu:$gosu_id"; do
+            name=${pair%%:*}; id=${pair#*:}
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 33554432 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$name.zip"
+          done
+          python3 candidate050.py stage
+      - name: Build candidate with isolated offline installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE=$(python3 -c 'import json;print(json.load(open("plan.json"))["image"])')
+          docker pull --platform linux/amd64 "$IMAGE"
+          docker image inspect --platform linux/amd64 "$IMAGE" > evidence/base-inspect.json
+          python3 candidate050.py base
+          probe() { local image=$1; shift; docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh "$image" -c "$1"; }
+          probe "$IMAGE" 'cat /lib/apk/db/installed' > evidence/base-installed.txt
+          probe "$IMAGE" 'sha256sum /usr/local/bin/docker-entrypoint.sh' > evidence/base-entrypoint-sha256.txt
+          probe "$IMAGE" 'postgres --version' > evidence/base-postgres-version.txt
+          probe "$IMAGE" 'psql --version' > evidence/base-psql-version.txt
+          cat > context/Dockerfile <<'PALACODOCKER050'
+          ARG BASE
+          FROM ${BASE}
+          RUN --network=none --mount=type=bind,source=inputs,target=/palaco-input,ro \
+              set -eu; \
+              for key in /palaco-input/keys/*.pub; do cmp "$key" "/etc/apk/keys/$(basename "$key")"; done; \
+              apk --keys-dir /etc/apk/keys verify /palaco-input/apks/*.apk; \
+              apk --no-network --repositories-file /dev/null --keys-dir /etc/apk/keys add /palaco-input/apks/*.apk; \
+              install -m 0755 /palaco-input/gosu /usr/local/bin/gosu; \
+              sha256sum /usr/local/bin/gosu
+          PALACODOCKER050
+          cp context/Dockerfile evidence/Dockerfile
+          export DOCKER_BUILDKIT=1
+          docker build --platform linux/amd64 --no-cache --pull=false --network none --progress plain --build-arg BASE="$IMAGE" --tag "$CANDIDATE" context 2>&1 | tee evidence/install.log
+          docker image inspect --platform linux/amd64 "$CANDIDATE" > evidence/candidate-inspect.json
+          probe "$CANDIDATE" 'cat /lib/apk/db/installed' > evidence/candidate-installed.txt
+          probe "$CANDIDATE" 'sha256sum /usr/local/bin/docker-entrypoint.sh' > evidence/candidate-entrypoint-sha256.txt
+          probe "$CANDIDATE" 'postgres --version' > evidence/candidate-postgres-version.txt
+          probe "$CANDIDATE" 'psql --version' > evidence/candidate-psql-version.txt
+          probe "$CANDIDATE" 'sha256sum /usr/local/bin/gosu' > evidence/candidate-gosu-sha256.txt
+          probe "$CANDIDATE" 'gosu --version' > evidence/candidate-gosu-version.txt
+          probe "$CANDIDATE" 'ldd "$(command -v postgres)"' > evidence/candidate-ldd.txt 2>&1
+          probe "$CANDIDATE" 'cat /etc/apk/world' > evidence/candidate-world.txt
+          docker image save --platform linux/amd64 --output candidate-image.tar "$CANDIDATE"
+          sha256sum candidate-image.tar > evidence/candidate-image-sha256.txt
+          python3 candidate050.py candidate "$CANDIDATE"
+      - name: Preserve candidate delta payload and export original base
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > custody051.py <<'PALACOCUSTODY051'
+          """Preserve new candidate manifest, raw added-layer payload and verify all DiffIDs on runner."""
+          import hashlib,io,tarfile,gzip,json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX_META=8*1024**2
+          MAX_LAYER=1024**3
+          MAX_EXPANDED=2*1024**3
+
+          def digest_stream(f,max_size):
+              h=hashlib.sha256();n=0
+              for b in iter(lambda:f.read(1024*1024),b''):
+                  n+=len(b);need(n<=max_size,'stream bound');h.update(b)
+              return 'sha256:'+h.hexdigest(),n
+
+          def verify_payload(raw,desc,diff):
+              need(type(raw) is bytes and 0<len(raw)<=MAX_LAYER,'layer size')
+              actual=sha(raw)
+              if actual==desc['digest']:
+                  need(len(raw)==desc['size'],'descriptor size')
+                  stream=io.BytesIO(raw)
+                  if desc['mediaType'].endswith(('+gzip','.gzip')):stream=gzip.GzipFile(fileobj=stream)
+                  else:need(desc['mediaType'].endswith('.tar'),'compression type')
+                  result,n=digest_stream(stream,MAX_EXPANDED);need(result==diff,'layer DiffID')
+                  exact=True
+              else:
+                  need(actual==diff,'layer digest mismatch');n=len(raw);exact=False
+              return {'raw_digest':actual,'diffid':diff,'bytes':len(raw),'expanded_bytes':n,'descriptor_payload_exact':exact}
+
+          def custody(path,tag,inspect,config,p,out):
+              need(path.stat().st_size<=MAX_EXPANDED,'tar size')
+              with tarfile.open(path,'r:') as tar:
+                  rows=tar.getmembers();need(len(rows)<=1024 and len({m.name for m in rows})==len(rows),'archive member bounds')
+                  def read(n,limit=MAX_META):
+                      m=tar.getmember(n);need(m.isfile() and 0<m.size<=limit,'archive file bound')
+                      b=tar.extractfile(m).read();need(len(b)==m.size,'archive read');return b
+                  compat=read('manifest.json');m=json.loads(compat);need(len(m)==1 and m[0]['RepoTags']==[tag],'tag binding')
+                  c=m[0];need(read(c['Config'])==config,'config identity')
+                  layers=json.loads(config)['rootfs']['diff_ids'];need(layers==inspect['RootFS']['Layers'] and layers[:-1]==p['diffids'],'ancestry')
+                  ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'manifest ID')
+                  manifest=read('blobs/sha256/'+ident[7:]);need(sha(manifest)==ident,'manifest raw bytes')
+                  md=json.loads(manifest);need(md['schemaVersion']==2 and md['config']['digest']==sha(config) and md['config']['size']==len(config),'manifest config')
+                  descs=md['layers'];paths=c['Layers'];need(len(descs)==len(paths)==len(layers),'layer count')
+                  index=read('index.json');idx=json.loads(index)
+                  # Docker export index may point at manifest directly (selected platform).
+                  need(any(d.get('digest')==ident and d.get('size')==len(manifest) for d in idx['manifests']),'index manifest binding')
+                  receipts=[]
+                  for j,(d,n,diff) in enumerate(zip(descs,paths,layers)):
+                      need(n in ('blobs/sha256/'+d['digest'][7:],'blobs/sha256/'+diff[7:]),'layer member path')
+                      raw=read(n,MAX_LAYER)
+                      r=verify_payload(raw,d,diff);need(n.endswith(r['raw_digest'][7:]),'layer path digest')
+                      receipts.append(r)
+                      if j==len(layers)-1:(out/'delta-layer.blob').write_bytes(raw)
+                  (out/'candidate-manifest.json').write_bytes(manifest)
+                  (out/'candidate-index.json').write_bytes(index)
+                  (out/'candidate-save-manifest.json').write_bytes(compat)
+              receipt={'state':'DELTA_AND_MANIFEST_RETAINED','candidate_manifest':ident,'config_digest':sha(config),'base_diffids':p['diffids'],'layers':receipts,'release':'HOLD','authorization':'DENY'}
+              (out/'custody-receipt.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+              return receipt
+          if __name__=='__main__':
+              ev=Path('evidence')
+              custody(Path('candidate-image.tar'),sys.argv[1],json.loads((ev/'candidate-inspect.json').read_text())[0],(ev/'candidate-config.json').read_bytes(),json.loads(Path('plan.json').read_text()),ev)
+          PALACOCUSTODY051
+          cp custody051.py evidence/custody051.py
+          python3 custody051.py "$CANDIDATE"
+          IMAGE=$(python3 -c 'import json;print(json.load(open("plan.json"))["image"])')
+          BASE_TAG="palaco-go13-base-$LANE:resolution051-$GITHUB_SHA"
+          docker image tag "$IMAGE" "$BASE_TAG"
+          docker image save --platform linux/amd64 --output base-image.tar "$BASE_TAG"
+          sha256sum base-image.tar > evidence/base-image-sha256.txt
+          python3 - "$BASE_TAG" <<'PY051'
+          import sys,json
+          from pathlib import Path
+          from candidate050 import export_config,sha,need
+          p=json.loads(Path('plan.json').read_text())
+          raw=export_config('base-image.tar',sys.argv[1],json.loads(Path('evidence/base-inspect.json').read_text())[0])
+          need(sha(raw)==p['config'],'base archive config digest')
+          Path('evidence/base-config.json').write_bytes(raw)
+          PY051
+      - name: Scan exact exported candidate archive, no suppression
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: image
+          input: candidate-image.tar
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          list-all-pkgs: true
+          format: json
+          output: evidence/scan.json
+          exit-code: "0"
+          version: v0.76.0
+          cache: false
+      - name: Bind scan to image config and exact archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c evidence/candidate-image-sha256.txt
+          python3 candidate050.py scan
+      - name: Compare original base using the same cached vulnerability database
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache=
+          for d in "$GITHUB_WORKSPACE/.cache/trivy" "$HOME/.cache/trivy"; do
+            if [ -f "$d/db/trivy.db" ]; then cache="$d"; break; fi
+          done
+          test -n "$cache"
+          sha256sum "$cache/db/trivy.db" | cut -d' ' -f1 > evidence/db-before-base-scan.txt
+          trivy image --cache-dir "$cache" --skip-db-update --skip-java-db-update --offline-scan --input base-image.tar --scanners vuln --pkg-types os,library --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --ignore-unfixed=false --list-all-pkgs --format json --output evidence/base-scan.json --exit-code 0
+          sha256sum "$cache/db/trivy.db" | cut -d' ' -f1 > evidence/db-after-base-scan.txt
+          sha256sum -c evidence/base-image-sha256.txt
+          cat > same_db051.py <<'PALACOSAMEDB051'
+          """Compare scans from one runner-observed frozen DB. No remediation authorization."""
+          import json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha,scan_summary
+          def counts(scan,config):
+              cfg=json.loads(config);m=scan['Metadata']
+              need(scan.get('SchemaVersion')==2 and scan.get('Trivy',{}).get('Version')=='0.76.0','scan version')
+              need(m['ImageID']==sha(config) and m['DiffIDs']==cfg['rootfs']['diff_ids'],'scan image binding')
+              observed=m['ImageConfig']
+              for a,b in zip(cfg.get('history',[]),observed.get('history',[])):
+                  t=a.get('created')
+                  if type(t) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z',t) and b.get('created')==t.split('.')[0]+'Z':a['created']=b['created']
+              need(cfg==observed,'scan config projection')
+              rows=scan['Results'];need(any(r.get('Class')=='os-pkgs' and r.get('Type')=='alpine' and r.get('Packages') for r in rows),'OS coverage')
+              need(any(r.get('Target')=='usr/local/bin/gosu' and r.get('Type')=='gobinary' and r.get('Packages') for r in rows),'gosu coverage')
+              out={x:0 for x in ('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')}
+              for r in rows:
+                  for v in r.get('Vulnerabilities') or []:need(v['Severity'] in out,'severity');out[v['Severity']]+=1
+              return out
+
+          def compare(p,base_config,base_scan,cand_config,cand_scan,db1,db2):
+              need(re.fullmatch(rb'[a-f0-9]{64}\n',db1) and db1==db2,'scanner DB changed')
+              need(sha(base_config)==p['config'],'base config')
+              b=counts(base_scan,base_config);c=counts(cand_scan,cand_config)
+              verified=scan_summary(p,cand_config,cand_scan);need(verified['counts']==c,'candidate scan count')
+              return {'state':'SAME_OBSERVED_DB_COMPARISON','db_sha256':db1.decode().strip(),'base_counts':b,'candidate_counts':c,'base_blockers':sum(b[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'candidate_blockers':sum(c[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'release':'HOLD','authorization':'DENY'}
+          if __name__=='__main__':
+              ev=Path('evidence')
+              read=lambda n:(ev/n).read_bytes()
+              r=compare(json.loads(Path('plan.json').read_text()),read('base-config.json'),json.loads(read('base-scan.json')),read('candidate-config.json'),json.loads(read('scan.json')),read('db-before-base-scan.txt'),read('db-after-base-scan.txt'))
+              (ev/'same-db-receipt.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          PALACOSAMEDB051
+          cp same_db051.py evidence/same_db051.py
+          python3 same_db051.py
+      - name: Execute isolated synthetic database and recreation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > runtime051.sh <<'PALACORUNTIME051'
+          #!/usr/bin/env bash
+          # Synthetic data only. Local, disposable network-none database, no deployment.
+          set -euo pipefail
+          suffix="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${LANE}"
+          name="palaco051-${suffix}"
+          vol="palaco051-data-${suffix}"
+          ev="$PWD/evidence"
+          mkdir -p "$ev/runtime"
+          log="$ev/runtime"
+          image_id=$(docker image inspect --platform linux/amd64 -f '{{.Id}}' "$CANDIDATE")
+          printf '%s\n' "$image_id" > "$log/image-id.txt"
+          cleanup() {
+            if docker container inspect "$name" >/dev/null 2>&1; then
+              docker logs "$name" > "$log/final-container.log" 2>&1 || true
+              docker rm -f -v "$name" >/dev/null || true
+            fi
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+          }
+           # Reject pre-existing names; never reuse unrelated resources.
+          ! docker container inspect "$name" >/dev/null 2>&1
+          ! docker volume inspect "$vol" >/dev/null 2>&1
+          docker volume create --label palaco.scope=synthetic-runtime-051 "$vol" >/dev/null
+          trap cleanup EXIT
+          docker run --rm --platform linux/amd64 --network none --read-only --user postgres --cap-drop ALL --security-opt no-new-privileges --entrypoint id "$CANDIDATE" -u > "$log/postgres-uid.txt"
+          docker run --rm --platform linux/amd64 --network none --read-only --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges --entrypoint gosu "$CANDIDATE" postgres id -u > "$log/gosu-uid.txt"
+          cmp "$log/postgres-uid.txt" "$log/gosu-uid.txt"
+          test "$(cat "$log/postgres-uid.txt")" -ne 0
+          start() {
+            local phase=$1
+            docker run -d --name "$name" --platform linux/amd64 --network none --cap-drop ALL \
+              --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
+              --security-opt no-new-privileges --mount "type=volume,source=$vol,target=/palaco-data" \
+              -e PGDATA=/palaco-data/pgdata -e POSTGRES_PASSWORD=palaco051-synthetic-only \
+              -e 'POSTGRES_INITDB_ARGS=--auth-local=peer --auth-host=scram-sha-256' \
+              "$CANDIDATE" postgres -c 'listen_addresses=' > "$log/$phase-container-id.txt"
+            for i in $(seq 1 60); do
+              if docker exec --user postgres "$name" sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres -d postgres'; then break; fi
+              if [ "$i" = 60 ]; then docker logs "$name"; return 1; fi
+              sleep 2
+            done
+            docker container inspect "$name" > "$log/$phase-inspect.json"
+            docker exec --user postgres "$name" sh -c 'awk "/^Uid:/{print \$2}" /proc/1/status' > "$log/$phase-server-uid.txt"
+            cmp "$log/postgres-uid.txt" "$log/$phase-server-uid.txt"
+            docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -At -U postgres -d postgres -c "SELECT current_user||'|'||current_setting('listen_addresses')||'|'||current_setting('server_version_num')" > "$log/$phase-server.txt"
+            docker exec --user postgres "$name" sha256sum /usr/local/bin/gosu > "$log/$phase-gosu-sha256.txt"
+          }
+          sql() { docker exec -i --user postgres "$name" psql -X -q -v ON_ERROR_STOP=1 -At -U postgres -d "$1"; }
+          query="SELECT string_agg(id::text||':'||payload,',' ORDER BY id) FROM palaco_test;"
+          start first
+          sql postgres <<'SQL' > "$log/transactions.txt"
+          CREATE TABLE palaco_test (id integer PRIMARY KEY, payload text NOT NULL);
+          BEGIN;
+          INSERT INTO palaco_test VALUES (1,'foundation'),(2,'citadel');
+          COMMIT;
+          BEGIN;
+          INSERT INTO palaco_test VALUES (3,'rollback');
+          ROLLBACK;
+          SELECT string_agg(id::text||':'||payload,',' ORDER BY id) FROM palaco_test;
+          SQL
+          test "$(cat "$log/transactions.txt")" = '1:foundation,2:citadel'
+          docker exec --user postgres "$name" pg_dump -Fc -U postgres -d postgres > "$log/synthetic-backup.dump"
+          test -s "$log/synthetic-backup.dump"
+          docker exec --user postgres "$name" createdb -U postgres palaco_restore
+          docker exec -i --user postgres "$name" pg_restore --exit-on-error --no-owner --no-privileges -U postgres -d palaco_restore < "$log/synthetic-backup.dump"
+          printf '%s\n' "$query" | sql palaco_restore > "$log/restored.txt"
+          cmp "$log/transactions.txt" "$log/restored.txt"
+          docker stop --time 30 "$name" > "$log/stop.txt"
+          docker container inspect "$name" > "$log/stopped-inspect.json"
+          docker logs "$name" > "$log/initial-container.log" 2>&1
+          docker rm -v "$name" >/dev/null
+          start recreated
+          printf '%s\n' "$query" | sql postgres > "$log/persistent.txt"
+          cmp "$log/transactions.txt" "$log/persistent.txt"
+          printf '%s\n' "$query" | sql palaco_restore > "$log/persistent-restore.txt"
+          cmp "$log/transactions.txt" "$log/persistent-restore.txt"
+          docker stop --time 30 "$name" > "$log/final-stop.txt"
+          docker container inspect "$name" > "$log/final-stopped-inspect.json"
+          docker logs "$name" > "$log/final-container.log" 2>&1
+          docker rm -v "$name" >/dev/null
+          docker volume rm "$vol" > "$log/removed-volume.txt"
+          trap - EXIT
+          printf 'SYNTHETIC_RUNTIME_EXECUTED\n' > "$log/completed.txt"
+          PALACORUNTIME051
+          cp runtime051.sh evidence/runtime051.sh
+          cat > runtime_verify051.py <<'PALACORUNTIMEVERIFY051'
+          """Reconcile runtime observations with exact candidate and synthetic transaction contract."""
+          import json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha
+          EXPECTED=b'1:foundation,2:citadel\n'
+          def verify(files,p,lane,run,attempt,candidate):
+              def f(n):return files[n]
+              def j(n):return json.loads(f(n))[0]
+              ident=f('image-id.txt').decode().strip()
+              need(ident==candidate['Id'],'runtime image identity')
+              uid=f('postgres-uid.txt');need(re.fullmatch(rb'[1-9][0-9]*\n',uid) and f('gosu-uid.txt')==uid,'nonroot gosu identity')
+              volume=f'palaco051-data-{run}-{attempt}-{lane}'
+              name=f'palaco051-{run}-{attempt}-{lane}'
+              seen=set()
+              for phase in ('first','recreated'):
+                  c=j(phase+'-inspect.json')
+                  cid=f(phase+'-container-id.txt').decode().strip()
+                  need(re.fullmatch(r'[0-9a-f]{64}',cid) and c['Id']==cid and c['Image']==ident and cid not in seen,'container identity / recreation');seen.add(cid)
+                  need(c['Name']=='/'+name and c['State']['Running'] is True,'running container')
+                  h=c['HostConfig']
+                  need(h['NetworkMode']=='none' and h['Privileged'] is False and h.get('PortBindings') in ({},None) and h.get('PublishAllPorts') is False,'network/port isolation')
+                  need(set(h.get('CapDrop',[]))=={'ALL'} and set(h.get('CapAdd',[]))=={'CAP_CHOWN','CAP_DAC_OVERRIDE','CAP_FOWNER','CAP_SETUID','CAP_SETGID'} or set(h.get('CapDrop',[]))=={'ALL'} and set(h.get('CapAdd',[]))=={'CHOWN','DAC_OVERRIDE','FOWNER','SETUID','SETGID'},'capability scope')
+                  need('no-new-privileges' in ' '.join(h.get('SecurityOpt') or []),'no new privileges')
+                  mounts=c['Mounts'];need(all(m['Type']=='volume' for m in mounts),'no host bind mounts')
+                  need(sum(m.get('Name')==volume and m['Destination']=='/palaco-data' and m['RW'] is True for m in mounts)==1,'isolated named volume')
+                  need(f(phase+'-server-uid.txt')==uid,'postgres nonroot server')
+                  raw=f(phase+'-server.txt');major=17 if lane.startswith('pg17') else 18
+                  need(re.fullmatch(rb'postgres\|\|[0-9]{6}\n',raw) and int(raw.decode().split('|')[-1])//10000==major,'postgres socket-only version')
+                  need(f(phase+'-gosu-sha256.txt').decode().split()[0]==p['gosu']['sha'][7:],'runtime gosu bytes')
+              for phase,cid in (('stopped',f('first-container-id.txt')),('final-stopped',f('recreated-container-id.txt'))):
+                  c=j(phase+'-inspect.json')
+                  need(c['Id']==cid.decode().strip() and c['Image']==ident and c['State']['Running'] is False and c['State']['ExitCode']==0,'clean shutdown')
+              for n in ('transactions.txt','restored.txt','persistent.txt','persistent-restore.txt'):need(f(n)==EXPECTED,'synthetic data mismatch: '+n)
+              dump=f('synthetic-backup.dump');need(5<len(dump)<=1024*1024 and dump[:5]==b'PGDMP','custom-format backup')
+              need(f('removed-volume.txt')==(volume+'\n').encode() and f('completed.txt')==b'SYNTHETIC_RUNTIME_EXECUTED\n','cleanup receipt')
+              return {'state':'SYNTHETIC_RUNTIME_CONTRACT_RECONCILED','image_id':ident,'nonroot_uid':int(uid),'container_ids':sorted(seen),'backup_sha256':sha(dump),'checks':['gosu_nonroot','entrypoint_nonroot','socket_only','commit_rollback','backup_restore','container_recreation','persistent_original','persistent_restore','clean_shutdown','volume_cleanup'],'release':'HOLD','authorization':'DENY'}
+          if __name__=='__main__':
+              ev=Path('evidence');files={p.name:p.read_bytes() for p in (ev/'runtime').iterdir() if p.is_file()}
+              r=verify(files,json.loads(Path('plan.json').read_text()),(ev/'lane.txt').read_text().strip(),(ev/'source-run.txt').read_text().strip(),(ev/'source-attempt.txt').read_text().strip(),json.loads((ev/'candidate-inspect.json').read_text())[0])
+              (ev/'runtime-receipt.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          PALACORUNTIMEVERIFY051
+          cp runtime_verify051.py evidence/runtime_verify051.py
+          bash runtime051.sh
+          python3 runtime_verify051.py
+      - name: Record scanner evidence and outcomes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if command -v trivy >/dev/null; then trivy --version > evidence/trivy-version.txt; fi
+          python3 - <<'PY050'
+          import hashlib,json
+          from pathlib import Path
+          p=Path('evidence')
+          for base in [Path.home()/'.cache/trivy',Path('.cache/trivy')]:
+              db=base/'db'/'trivy.db';m=base/'db'/'metadata.json'
+              if db.is_file() and m.is_file():
+                  h=hashlib.sha256()
+                  with db.open('rb') as f:
+                      for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+                  (p/'db-metadata.json').write_bytes(m.read_bytes())
+                  (p/'db-observed-sha256.txt').write_text(h.hexdigest()+'\n')
+                  break
+          out={'install_receipt':(p/'candidate-receipt.json').is_file(),'scan_receipt':(p/'scan-receipt.json').is_file(),'synthetic_runtime_invoked':(p/'runtime'/'first-container-id.txt').is_file(),'runtime_receipt':(p/'runtime-receipt.json').is_file(),'custody_receipt':(p/'custody-receipt.json').is_file(),'same_db_receipt':(p/'same-db-receipt.json').is_file(),'release':'HOLD','authorization':'DENY'}
+          (p/'status.json').write_text(json.dumps(out,indent=2)+'\n')
+          PY050
+          cd evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Preserve candidate-only evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-051-${{ matrix.lane }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
