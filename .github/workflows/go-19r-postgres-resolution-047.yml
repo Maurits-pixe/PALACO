@@ -1,0 +1,296 @@
+name: GO-19R Resolution 047 PostgreSQL candidate acquisition
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-postgres-resolution-047.yml]
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - lane: pg17-a324
+            image: postgres:17.11-alpine3.24@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+          - lane: pg17-a323
+            image: postgres:17.11-alpine3.23@sha256:05aa77262db9277fde6374bb2f901c9604b8a9373029e1a7993440c6aae48736
+          - lane: pg18-a324
+            image: postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+          - lane: pg18-a323
+            image: postgres:18.6-alpine3.23@sha256:1a0c23d53c1ad77468c8653fa6eed4f4105cfbef9e6f027bc1dfeb16949a8c29
+    env:
+      LANE: ${{ matrix.lane }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - name: Acquire exact registry descriptors without container execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf 'HOLD / DENY\n' > evidence/authorization.txt
+          printf '%s\n' "$GITHUB_SHA" > evidence/source-commit.txt
+          printf '%s\n' "$GITHUB_RUN_ID" > evidence/source-run.txt
+          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > evidence/source-attempt.txt
+          printf '%s\n' "$LANE" > evidence/lane.txt
+          cat > acquire047.py <<'PALACO_ACQUIRE047'
+          #!/usr/bin/env python3
+          """Read-only public Docker Hub PostgreSQL descriptor acquisition; no runtime/authorization."""
+          import argparse
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import tempfile
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          
+          REFS = {
+           'pg17-a324':'postgres:17.11-alpine3.24@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b',
+           'pg17-a323':'postgres:17.11-alpine3.23@sha256:05aa77262db9277fde6374bb2f901c9604b8a9373029e1a7993440c6aae48736',
+           'pg18-a324':'postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5',
+           'pg18-a323':'postgres:18.6-alpine3.23@sha256:1a0c23d53c1ad77468c8653fa6eed4f4105cfbef9e6f027bc1dfeb16949a8c29',
+          }
+          INDEX = {'application/vnd.oci.image.index.v1+json','application/vnd.docker.distribution.manifest.list.v2+json'}
+          MANIFEST = {'application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'}
+          CONFIG = {'application/vnd.oci.image.config.v1+json','application/vnd.docker.container.image.v1+json'}
+          LAYER = {'application/vnd.oci.image.layer.v1.tar','application/vnd.oci.image.layer.v1.tar+gzip',
+                   'application/vnd.oci.image.layer.v1.tar+zstd','application/vnd.docker.image.rootfs.diff.tar.gzip'}
+          HEX = re.compile(r'sha256:[a-f0-9]{64}\Z')
+          MAX = 8*1024*1024
+          REGISTRY = 'https://registry-1.docker.io/v2/library/postgres/'
+          TOKEN = 'https://auth.docker.io/token?service=registry.docker.io&scope=repository%3Alibrary%2Fpostgres%3Apull'
+          
+          class AcquisitionError(ValueError):
+              pass
+          
+          def require(ok, message):
+              if not ok: raise AcquisitionError(message)
+          
+          def sha(raw): return 'sha256:'+hashlib.sha256(raw).hexdigest()
+          
+          def is_digest(value): return type(value) is str and HEX.fullmatch(value) is not None
+          
+          def pairs(items):
+              result={}
+              for k,v in items:
+                  require(k not in result,'duplicate JSON key')
+                  result[k]=v
+              return result
+          
+          def bad_constant(value): raise ValueError('invalid JSON constant')
+          
+          def parse(raw):
+              require(type(raw) is bytes and 0<len(raw)<=MAX,'byte size')
+              obj=json.loads(raw.decode('utf-8'),object_pairs_hook=pairs,parse_constant=bad_constant)
+              require(type(obj) is dict,'object required')
+              return obj
+          
+          def descriptor(d, allowed):
+              require(type(d) is dict and type(d.get('mediaType')) is str and d['mediaType'] in allowed,'descriptor media type')
+              require(is_digest(d.get('digest')) and type(d.get('size')) is int and d['size']>0,'descriptor identity')
+              require('urls' not in d and 'data' not in d,'external/embedded descriptor prohibited')
+          
+          def bind(d, raw, allowed):
+              descriptor(d,allowed)
+              require(d['digest']==sha(raw) and d['size']==len(raw),'descriptor bytes mismatch')
+          
+          def kind(o, allowed):
+              require(type(o.get('schemaVersion')) is int and o['schemaVersion']==2,'manifest schema')
+              require(type(o.get('mediaType')) is str and o['mediaType'] in allowed,'manifest media type')
+              return o['mediaType']
+          
+          def redirect_host_allowed(host):
+              return host in ('production.cloudflare.docker.com','production.cloudfront.docker.com')
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          
+          class BlobRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  dest=urllib.parse.urlsplit(newurl)
+                  require(dest.scheme=='https' and dest.username is None and dest.password is None and dest.port in (None,443)
+                          and redirect_host_allowed(dest.hostname),'registry blob redirect host denied')
+                  # Never forward a public pull bearer or any other existing request headers.
+                  return urllib.request.Request(newurl,headers={'Accept-Encoding':'identity'},method='GET')
+          
+          class PublicRegistry:
+              def __init__(self):
+                  self.direct=urllib.request.build_opener(NoRedirect())
+                  self.blob=urllib.request.build_opener(BlobRedirect())
+                  raw,_=self._read(self.direct,urllib.request.Request(TOKEN,headers={'Accept':'application/json'}),65536)
+                  response=parse(raw)
+                  self.token=response.get('token')
+                  require(type(self.token) is str and re.fullmatch(r'[A-Za-z0-9._~+/-]+=*',self.token) and 0<len(self.token)<=32000,'invalid token')
+              @staticmethod
+              def _read(opener,request,limit):
+                  with opener.open(request,timeout=40) as response:
+                      require(response.status==200,'unexpected HTTP response')
+                      require(response.headers.get('Content-Encoding','identity')=='identity','encoded response prohibited')
+                      data=response.read(limit+1)
+                      require(0<len(data)<=limit,'response exceeds bound')
+                      return data,response.headers
+              def get(self, kind, expected):
+                  require(kind in ('manifests','blobs') and is_digest(expected),'invalid registry request')
+                  headers={'Authorization':'Bearer '+self.token,'Accept-Encoding':'identity',
+                           'Accept':', '.join(sorted(INDEX|MANIFEST)) if kind=='manifests' else 'application/octet-stream'}
+                  raw,response_headers=self._read(self.direct if kind=='manifests' else self.blob,
+                        urllib.request.Request(REGISTRY+kind+'/'+expected,headers=headers),MAX)
+                  require(sha(raw)==expected,'registry returned different bytes')
+                  observed=response_headers.get('Docker-Content-Digest')
+                  require(observed is None or observed==expected,'registry response digest mismatch')
+                  return raw
+          
+          def acquire(lane, getter):
+              require(lane in REFS,'unreviewed lane')
+              image=REFS[lane]; root_id=image.rsplit('@',1)[1]
+              root_raw=getter('manifests',root_id)
+              require(sha(root_raw)==root_id,'root digest mismatch')
+              root=parse(root_raw)
+              if kind(root,INDEX|MANIFEST) in INDEX:
+                  rows=root.get('manifests')
+                  require(type(rows) is list and 0<len(rows)<=1024 and all(type(x) is dict for x in rows),'manifest index rows')
+                  require(all(type(x.get('platform',{})) is dict for x in rows),'platform object')
+                  candidates=[x for x in rows if x.get('platform',{}).get('os')=='linux' and x.get('platform',{}).get('architecture')=='amd64']
+                  require(len(candidates)==1,'unique linux/amd64 descriptor required')
+                  chosen=candidates[0];descriptor(chosen,MANIFEST)
+                  manifest_raw=getter('manifests',chosen['digest'])
+                  bind(chosen,manifest_raw,MANIFEST)
+                  manifest=parse(manifest_raw)
+                  require(manifest.get('mediaType')==chosen['mediaType'],'manifest media type mismatch')
+              else:
+                  manifest_raw=root_raw;manifest=root
+              kind(manifest,MANIFEST)
+              cd=manifest.get('config');descriptor(cd,CONFIG)
+              config_raw=getter('blobs',cd['digest']);bind(cd,config_raw,CONFIG)
+              config=parse(config_raw)
+              require(config.get('architecture')=='amd64' and config.get('os')=='linux','config platform mismatch')
+              fs=config.get('rootfs');require(type(fs) is dict and fs.get('type')=='layers','config rootfs')
+              diffs=fs.get('diff_ids');layers=manifest.get('layers')
+              require(type(diffs) is list and type(layers) is list and 0<len(diffs)==len(layers)<=1024,'layer cardinality')
+              require(all(is_digest(d) for d in diffs),'invalid diff ID')
+              for layer in layers: descriptor(layer,LAYER)
+              receipt={'schema':'palaco.postgres.acquisition.v1','lane':lane,'image':image,'platform':'linux/amd64',
+                 'root_digest':root_id,'manifest_digest':sha(manifest_raw),'config_digest':sha(config_raw),
+                 'ordered_layer_digests':[l['digest'] for l in layers],'ordered_diff_ids':diffs,
+                 'state':'DESCRIPTORS_RECONCILED','layer_payloads_verified':False,'scan_verified':False,
+                 'signature_verified':False,'runtime_executed':False,'release':'HOLD','authorization':'DENY'}
+              return {'root.json':root_raw,'manifest.json':manifest_raw,'config.json':config_raw,
+                      'receipt.json':(json.dumps(receipt,sort_keys=True,indent=2)+'\n').encode()}
+          
+          def write_packet(out, packet):
+              require(not out.exists() and not out.is_symlink(),'output already exists')
+              out.parent.mkdir(parents=True,exist_ok=True)
+              with tempfile.TemporaryDirectory(prefix='.pg047-',dir=out.parent) as tmp:
+                  stage=Path(tmp)/'packet';stage.mkdir(mode=0o700)
+                  for name,value in packet.items():
+                      require(name in {'root.json','manifest.json','config.json','receipt.json'},'unexpected output name')
+                      (stage/name).write_bytes(value)
+                  # Exclusive operator directory is a prerequisite; not a hostile-host boundary.
+                  require(not out.exists() and not out.is_symlink(),'output appeared during staging')
+                  stage.rename(out)
+          
+          def main():
+              parser=argparse.ArgumentParser(description=__doc__)
+              parser.add_argument('--lane',choices=REFS,required=True)
+              parser.add_argument('--out',type=Path,required=True)
+              args=parser.parse_args()
+              try:
+                  require(not args.out.exists() and not args.out.is_symlink(),'output already exists')
+                  write_packet(args.out,acquire(args.lane,PublicRegistry().get))
+                  print('DESCRIPTORS_RECONCILED / HOLD / DENY')
+                  return 0
+              except urllib.error.HTTPError as error:
+                  print('ACQUISITION_BLOCKED HTTP '+str(error.code)+' / HOLD / DENY')
+              except AcquisitionError as error:
+                  # Only static require() messages, never remote values.
+                  print('ACQUISITION_BLOCKED CONTRACT '+str(error)+' / HOLD / DENY')
+              except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,OverflowError) as error:
+                  # No signed redirect URL, bearer material, or raw provider response in log.
+                  print('ACQUISITION_BLOCKED '+type(error).__name__+' / HOLD / DENY')
+              return 2
+          
+          if __name__=='__main__': raise SystemExit(main())
+          PALACO_ACQUIRE047
+          cp acquire047.py evidence/acquire047.py
+          python3 acquire047.py --lane "$LANE" --out evidence/oci | tee evidence/acquisition.log
+      - name: Pull exact candidate and reconcile local image configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$IMAGE"
+          docker image inspect "$IMAGE" > evidence/docker-inspect.json
+          python3 - <<'PY047'
+          import json,os
+          from pathlib import Path
+          p=Path('evidence')
+          receipt=json.loads((p/'oci/receipt.json').read_text())
+          images=json.loads((p/'docker-inspect.json').read_text())
+          if len(images)!=1: raise SystemExit('unexpected image count')
+          image=images[0]
+          if image.get('Id')!=receipt['config_digest']: raise SystemExit('configuration digest mismatch')
+          if image.get('Os')!='linux' or image.get('Architecture')!='amd64': raise SystemExit('platform mismatch')
+          if image.get('RootFS',{}).get('Layers')!=receipt['ordered_diff_ids']: raise SystemExit('ordered DiffID mismatch')
+          if receipt['image']!=os.environ['IMAGE']: raise SystemExit('candidate mismatch')
+          (p/'local-image-reconciliation.json').write_text(json.dumps({'state':'LOCAL_IMAGE_METADATA_RECONCILED','image_id':image['Id'],'runtime_executed':False,'release':'HOLD','authorization':'DENY'},indent=2)+'\n')
+          PY047
+      - name: Fresh candidate scan with no exceptions or severity suppression
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_PLATFORM: linux/amd64
+          TRIVY_IMAGE_SRC: docker
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: evidence/scan.json
+          exit-code: "0"
+          version: v0.76.0
+          cache: false
+      - name: Record scanner evidence and archive exact output bytes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if command -v trivy >/dev/null; then trivy --version > evidence/trivy-version.txt; fi
+          python3 - <<'PY047'
+          import hashlib,json
+          from pathlib import Path
+          p=Path('evidence')
+          for base in [Path.home()/'.cache/trivy',Path('.cache/trivy')]:
+              db=base/'db'/'trivy.db'
+              metadata=base/'db'/'metadata.json'
+              if db.is_file() and metadata.is_file():
+                  h=hashlib.sha256()
+                  with db.open('rb') as f:
+                      for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
+                  (p/'db-metadata.json').write_bytes(metadata.read_bytes())
+                  (p/'db-observed-sha256.txt').write_text(h.hexdigest()+'\n')
+                  break
+          scan=p/'scan.json'
+          result={'scope':'CANDIDATE_EVIDENCE_ONLY','scan_available':scan.is_file(),'runtime_executed':False,'release':'HOLD','authorization':'DENY'}
+          if scan.is_file():
+              raw=scan.read_bytes()
+              result['scan_sha256']=hashlib.sha256(raw).hexdigest()
+          (p/'acquisition-status.json').write_text(json.dumps(result,indent=2)+'\n')
+          PY047
+          cd evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Preserve candidate-only evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-047-${{ matrix.lane }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

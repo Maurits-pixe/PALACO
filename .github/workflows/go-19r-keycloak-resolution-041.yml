@@ -1,0 +1,96 @@
+name: GO-19R Resolution 041 pinned RPM availability probe
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-keycloak-resolution-041.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rpm-availability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UBI_REF: registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
+    steps:
+      - name: Probe historical exact URLs and record current repository inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p availability-evidence rpm-private
+          docker pull --platform linux/amd64 "$UBI_REF"
+          for name in glibc glibc-common glibc-langpack-en; do
+            docker run --rm --platform linux/amd64 --entrypoint /bin/bash "$UBI_REF" -c 'set -euo pipefail; dnf -q --refresh --disablerepo="*" --enablerepo=ubi-9-baseos-rpms repoquery --available --arch=x86_64 --qf "%{name}|%{epoch}|%{version}|%{release}|%{arch}" "$1"' -- "$name" > "availability-evidence/$name.current.txt" 2> "availability-evidence/$name.query-stderr.txt"
+          done
+          python3 - <<'PY'
+          import hashlib,json,subprocess
+          from pathlib import Path
+          pins={"glibc":"ec14a172d9d50cb84956a4771b97693a6533d4ba5121287a8384fc121dd15b7e","glibc-common":"98e2a11467d4e461f70813b501d6a302cd75a8393f7e74c05b31fd6d760fdc54","glibc-langpack-en":"877f1ebfa74f442463b63a7fee417cc13e74385f597eaa01f8bafe45546b3ac1"}
+          p=Path("availability-evidence")
+          rows=[]
+          for name,pin in pins.items():
+              filename=name+"-2.34-290.el9_9.2.x86_64.rpm"
+              url="https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/x86_64/baseos/os/Packages/g/"+filename
+              dest=Path("rpm-private")/filename
+              r=subprocess.run(["curl","--silent","--show-error","--proto","=https","--max-time","120","--max-filesize","30000000","--output",str(dest),"--write-out","%{http_code}",url],capture_output=True,text=True,timeout=130)
+              size=dest.stat().st_size if dest.exists() else 0
+              digest=hashlib.sha256(dest.read_bytes()).hexdigest() if dest.exists() and size<=30_000_000 else None
+              ok=r.returncode==0 and r.stdout=="200" and 0<size<=30_000_000 and digest==pin
+              if not ok: dest.unlink(missing_ok=True)
+              rows.append({"package":name,"url":url,"curl_exit":r.returncode,"http_status":r.stdout,"bytes":size,"observed_sha256":digest,"expected_sha256":pin,"exact_bytes_verified":ok,"stderr":r.stderr[:2000]})
+          result={"scope":"HISTORICAL_RPM_ACQUISITION_ONLY","packages":rows,"all_exact_bytes_verified":all(x["exact_bytes_verified"] for x in rows),"signature_verified":False,"installed":False,"release":"HOLD","authorization":"DENY"}
+          (p/"availability.json").write_text(json.dumps(result,indent=2)+"\n")
+          PY
+      - name: Authenticate exact RPM bytes with pinned Red Hat signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          if not json.loads(Path("availability-evidence/availability.json").read_text())["all_exact_bytes_verified"]:
+              raise SystemExit("One or more exact RPMs unavailable or changed; no substitution permitted")
+          PY
+          status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 100000 --output rpm-private/vendor-key-response.txt --write-out '%{http_code}' https://security.access.redhat.com/data/fd431d51.txt)"
+          test "$status" = 200
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          raw=Path("rpm-private/vendor-key-response.txt").read_bytes()
+          blocks=re.findall(rb"-----BEGIN PGP PUBLIC KEY BLOCK-----\r?\n.*?-----END PGP PUBLIC KEY BLOCK-----",raw,re.S)
+          assert len(blocks)==1 and len(raw)<=100000
+          Path("rpm-private/vendor-key.asc").write_bytes(blocks[0]+b"\n")
+          PY
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --with-colons --show-keys --fingerprint rpm-private/vendor-key.asc > availability-evidence/key-fingerprint.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows=[l.split(":") for l in Path("availability-evidence/key-fingerprint.txt").read_text().splitlines()]
+          pubs=[i for i,r in enumerate(rows) if r[0]=="pub"]
+          assert len(pubs)==1 and rows[pubs[0]+1][0]=="fpr" and rows[pubs[0]+1][9]=="567E347AD0044ADE55BA8A5F199E2F91FD431D51"
+          PY
+          docker run --rm --network none --platform linux/amd64 --entrypoint /bin/bash -v "$PWD/rpm-private:/rpms:ro" "$UBI_REF" -c '
+            set -euo pipefail
+            export LC_ALL=C
+            db="$(mktemp -d)"
+            rpm --dbpath "$db" --initdb
+            rpm --dbpath "$db" --import /rpms/vendor-key.asc
+            for name in glibc glibc-common glibc-langpack-en; do
+              f="/rpms/$name-2.34-290.el9_9.2.x86_64.rpm"
+              output="$(rpmkeys --dbpath "$db" --checksig --verbose "$f")"
+              printf "%s\n" "$output"
+              printf "%s\n" "$output" | grep -Eq "RSA/SHA256 Signature, key ID fd431d51: OK"
+              if printf "%s\n" "$output" | grep -Eiq "NOKEY|NOT OK|BAD|NOTTRUSTED"; then exit 1; fi
+              test "$(rpm -qp --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}" "$f")" = "$name|0|2.34|290.el9_9.2|x86_64"
+            done
+          ' 2>&1 | tee availability-evidence/rpm-signatures.txt
+          printf 'EXACT_RPM_SIGNATURES=PASS\n' > availability-evidence/signature-result.txt
+      - name: Preserve acquisition evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-rpm-availability-041
+          path: availability-evidence/
+          if-no-files-found: error
+          retention-days: 30
