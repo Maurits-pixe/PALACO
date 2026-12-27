@@ -1,0 +1,592 @@
+name: GO-19R Resolution 052 exact OCI offline reconstruction
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-postgres-resolution-052.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-reconstruction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - lane: pg17-a323
+            plan: |
+              {"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17437638248,"lane":"pg17-a323","run":50802376892,"sha":"sha256:077a5accf3c1a6b84ac47c2916c8654648072112d10b31982e88de1b9ba854ab","size":6458983},"authorization":"DENY","base_config":"sha256:63fb01dbab2f21a30c1188f6b05319df39b786a5845a5541299ed0dc3ed5bc69","base_image":"postgres:17.11-alpine3.23@sha256:05aa77262db9277fde6374bb2f901c9604b8a9373029e1a7993440c6aae48736","base_layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:813906b6fd4fb67d258c1f45b76e0b4fe3d4cc36519aa866a79fd007089f0e8d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:622bbbeca64598ddf69ef40991a7d53e85de9f1ac64b817e5c126cbef34f7be3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":899994},{"digest":"sha256:590328d80c7692dee67480dca851e12fe7ed822d31d53b28c72d3ec703f005da","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:40ee8e23829de3ada73302c8ee807ec5389c8f6f17440272c6630f1220f39fd4","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":111938492},{"digest":"sha256:02e56e91e5da1addf12331e226acc3e2a45e8ca406a72dfcd363d65cff3de132","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":10003},{"digest":"sha256:78e730896cded42473ac4d245d967de9d261966bbdf2807a7db1b487c5cd6077","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":128},{"digest":"sha256:69fcb43aac7a5ce7bf59cf81682de320bad31f8624821a22bc84666e69e417cf","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:4c8e2ef79fdb6e1e8713f1504c4e56d85ba43956c39487dd92b3b07f315a5e4a","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6111},{"digest":"sha256:c988d6c442ed517541f9ced851cc1d49519ae125ba9c61cf89f0c236f5784d37","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185}],"base_manifest":"sha256:2c42c21a8909d1b656ac93348db2862b6bad38091a9b0d3d1485479465802013","config":{"digest":"sha256:8267f263cc0cad52370c87b54e823821cf9bf28e6a9a3fd212a76b7fff6390f9","mediaType":"application/vnd.oci.image.config.v1+json","size":9303},"diffids":["sha256:54ea9baa1bbd7651dbda5c61569dad60fa601c73e5b784e154e8ba0f314e84fd","sha256:0cfba55e1d462f4d5d1f4be0a030818d3bf5836fce540aa153486c5157d59ef9","sha256:d95c4d3b017db828e63f54b9fbb24de0a074cfee6374d9dec52f0911a788a73d","sha256:4f3c1a49f345ce1f754f0150fe636cc1ea1e98bbe0717cc0734df7f486703c5b","sha256:9a7c927da34dc51e6d9d65e144cac1cbac861d41679d75e080a44bfcb0602131","sha256:078d5cb590b154f71e840b2b2f36218b517cb5830f6028f95b84671990aaedcf","sha256:ddffb0e0ad592ede6be95dfe327b83a624d8446e8d3a6fd83c1e1e78b6633977","sha256:a1828d4194a7ad29b7e76b8278d7398fb163a4f266e4af2a95a623463695451d","sha256:17f6d643abe27df746179bb9ab2eb162636f708be9ff01c92951ab25bf1a3231","sha256:ee1bfd09d21cfa264752e97bb530d1c7da650ff7c14ba46d461404526d0571c7","sha256:358972e2c67dd87a4f68bd00827edf663573b177ae30fed4e1282d73efa78665"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg17-a323","layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:813906b6fd4fb67d258c1f45b76e0b4fe3d4cc36519aa866a79fd007089f0e8d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:622bbbeca64598ddf69ef40991a7d53e85de9f1ac64b817e5c126cbef34f7be3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":899994},{"digest":"sha256:590328d80c7692dee67480dca851e12fe7ed822d31d53b28c72d3ec703f005da","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:40ee8e23829de3ada73302c8ee807ec5389c8f6f17440272c6630f1220f39fd4","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":111938492},{"digest":"sha256:02e56e91e5da1addf12331e226acc3e2a45e8ca406a72dfcd363d65cff3de132","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":10003},{"digest":"sha256:78e730896cded42473ac4d245d967de9d261966bbdf2807a7db1b487c5cd6077","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":128},{"digest":"sha256:69fcb43aac7a5ce7bf59cf81682de320bad31f8624821a22bc84666e69e417cf","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:4c8e2ef79fdb6e1e8713f1504c4e56d85ba43956c39487dd92b3b07f315a5e4a","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6111},{"digest":"sha256:c988d6c442ed517541f9ced851cc1d49519ae125ba9c61cf89f0c236f5784d37","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185},{"digest":"sha256:07cdc59df1bc8ed6e81753b4108d60c045a73c2f1f30552e8c66f7aeb8c81503","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6245669}],"manifest":"sha256:680e685bddcfb18f21228761ef6b4b06c6a395148dab844a38484b8093485f53","manifest_size":2377,"release":"HOLD","tag":"palaco-go13-pg17-a323:resolution052-offline"}
+          - lane: pg17-a324
+            plan: |
+              {"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17437492977,"lane":"pg17-a324","run":50802376892,"sha":"sha256:28b597bee15e65358b08ef25ccef8cf542021d626e25cff9158fe3e902f091e1","size":6458858},"authorization":"DENY","base_config":"sha256:ab20e934b27ba3ff927c1b4c9ff8cf6c32f315f743efe68dd3441182a87fb085","base_image":"postgres:17.11-alpine3.24@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b","base_layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9098654d337792c4c42bd3a73896b70a6c248259ccfc5f684857a3fa19fd93cb","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:dddde5442af41c3b2874cdc2863276d1f33277da66d1975001cb5fb390de9a7d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900009},{"digest":"sha256:fa5e490e3893d7bb6a7df997363332968f49564a1611dababd7167839c3e9dc3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:694a01b64034f0992326512adbafc93dd0b318fde13b91ba7b59f3af999cb169","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":112421798},{"digest":"sha256:7a82a00c713d2e6c6d07e73d5d08f852985a3a3fe4a2be1a32049b122ba5c40f","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":9999},{"digest":"sha256:d6e09b1bfe5f8e510b39401758b39f0772bfd98fa267bc7064f99dce925d7535","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:e018eb860c5e472edb8e38c5ed9bb5ddd5b9d979da4dd2b31729d167b56d4b03","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:f5e975d661d7f5f28eed5fb0d019fad8adf14789168c029a65c9da779e518835","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:d5bf1ad711f76c3f7ba71d3bc71bd9f7535692290948731b61e44b6d96b23c4e","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":186}],"base_manifest":"sha256:e4cb93687b062cd25a0e8f672d85a7708235009d70d31f8a7698d9370092a9c4","config":{"digest":"sha256:ab309470ac8ca6c632fa6a7c15db2e02a7822abfa4478f85d788d7bd3aa5b0f4","mediaType":"application/vnd.oci.image.config.v1+json","size":9303},"diffids":["sha256:75c137aedfb2760f88629236cb7b797630aed0c3d91d626d1d1bb694878fc2ba","sha256:a46a3bafcb603dc97670597201246506f98e5a6372d6dd6bff95fbe82c2daaaf","sha256:957d26e53b1ed5152079038cf0de8c6d0bd52a816ad3e20cc4cdbd7cd55bf9d8","sha256:b9f6ca12141f3136dbd518d2a9ed11e7129b12951b8984be8a9477e064048831","sha256:fa51465d1f6a9413b09529e99f73b7154a15db7457fcc0fe0a11f875d919212f","sha256:b2711a83336c81a02ba25e3c640502b1a00e597add8ac44ef3231ca00cf46f48","sha256:9087553371de5b60cd2b27440cc4d6ee9da8bb1db1e9cf4cd684f8c91ffa5ef5","sha256:65a170ef4c1b8d8abe86b5f7b0ccc2f643f2d4f347545125b4d3632c409e136b","sha256:1da1a2dfe2071240acddfd3e74e462ce03490d59416a4cb3eef8e48a8b3ca37b","sha256:3936a53132a14ee4a433e0b6c5185bc6df36fb0b2b61196cf97890bdd7fa85de","sha256:a699dcaf04c110ef7bf0dffae5593ede95e21384fe5cd03c62498df376f888cc"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg17-a324","layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9098654d337792c4c42bd3a73896b70a6c248259ccfc5f684857a3fa19fd93cb","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:dddde5442af41c3b2874cdc2863276d1f33277da66d1975001cb5fb390de9a7d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900009},{"digest":"sha256:fa5e490e3893d7bb6a7df997363332968f49564a1611dababd7167839c3e9dc3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:694a01b64034f0992326512adbafc93dd0b318fde13b91ba7b59f3af999cb169","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":112421798},{"digest":"sha256:7a82a00c713d2e6c6d07e73d5d08f852985a3a3fe4a2be1a32049b122ba5c40f","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":9999},{"digest":"sha256:d6e09b1bfe5f8e510b39401758b39f0772bfd98fa267bc7064f99dce925d7535","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:e018eb860c5e472edb8e38c5ed9bb5ddd5b9d979da4dd2b31729d167b56d4b03","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:f5e975d661d7f5f28eed5fb0d019fad8adf14789168c029a65c9da779e518835","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:d5bf1ad711f76c3f7ba71d3bc71bd9f7535692290948731b61e44b6d96b23c4e","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":186},{"digest":"sha256:016f8349646517b3c3fdf574b25be03fb519ae88cb75708cf4d2f4a31ca3a75c","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6245710}],"manifest":"sha256:9f31e1f30b786f3143b2c6da2ffee0ad84c7ea3e2f4133d73a02a1fcab0aebdc","manifest_size":2376,"release":"HOLD","tag":"palaco-go13-pg17-a324:resolution052-offline"}
+          - lane: pg18-a323
+            plan: |
+              {"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17437134468,"lane":"pg18-a323","run":50802376892,"sha":"sha256:e1e4793d403b127bf44bf11ea607758497110ae8e813a261933d430eac29a44b","size":7290322},"authorization":"DENY","base_config":"sha256:6a7f7cd6ec4a7e5364e98cfcafb0a5c07f6284ed222a0710ac730f4983da154e","base_image":"postgres:18.6-alpine3.23@sha256:1a0c23d53c1ad77468c8653fa6eed4f4105cfbef9e6f027bc1dfeb16949a8c29","base_layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:128f126c794159ba4cd0655d7ecc3b2e93c0de26a24f997496632b8be16ff095","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:c7feac65faa3b126c5ccdae6332b5a473e76ac205d3eee321a4e6906be5ba422","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900001},{"digest":"sha256:fa33325271ce107ea40802bfd81248ee604e0f59be56cd133e998afbd5349371","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:30dd53984343d08c36ed2b0220889b56372b36aa5edd6272ec205dd6af41c893","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":114795682},{"digest":"sha256:2730eae45ef1c76b86739732f904c4a314d12b290aaa193071a699d091171338","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19008},{"digest":"sha256:944aa133c745d75b47d396b2b633439bf77b70657e2fc215b31553e41d44e1d5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:5900d5f12dc549caae7229651c54c19cebca2419d34932a158199074cb526d45","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6107},{"digest":"sha256:3eb64866783444a45e80bb147c2452ac6db8dc9832563e6443bf5892b16acdf2","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185}],"base_manifest":"sha256:dd504ba15d335bb17f83ed48a75899501be82726126a691f597fb91e1e505373","config":{"digest":"sha256:2acad3560c2f64fab093cd85eb46ecac92afcd71c221965b295b73a701be1785","mediaType":"application/vnd.oci.image.config.v1+json","size":9087},"diffids":["sha256:54ea9baa1bbd7651dbda5c61569dad60fa601c73e5b784e154e8ba0f314e84fd","sha256:a829e3edf8611056819196ed14969082fc17c726ca8ec4220f7c1e7169a321b3","sha256:73d603544781f8d14e4577d7c9e7c9e08e99a29ead0beb69f4798d600143fa93","sha256:500327caf3ad7293c2ac51a96f74e894bfe2bc1900107e50d53fd9dd0d061bc5","sha256:7f1761239e7c83164473067034599818c976d822a5c3885bd300e63b59e01a94","sha256:43c2081a6a82c5bae372c407ca4cccd079ced4444b599ac72d59cb6b4a85313e","sha256:37642f9cc7a390050b8aa0d16fc77d894782743f540cde9351262e5be026e88b","sha256:2628e5b494f9bb9644bbac4c7cbf5cd39d04252b5bb7e5431567d3bf4e914c1e","sha256:9d79908a9b39fd788bb9c8a6aa54e002f2f434a5177f1ee8c858d61b4613b63b","sha256:6c4eb4e87f7a437e816fb523e30b98fa85ebe6db6e3f0dea44f5ce8f00726f3a"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg18-a323","layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:128f126c794159ba4cd0655d7ecc3b2e93c0de26a24f997496632b8be16ff095","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:c7feac65faa3b126c5ccdae6332b5a473e76ac205d3eee321a4e6906be5ba422","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900001},{"digest":"sha256:fa33325271ce107ea40802bfd81248ee604e0f59be56cd133e998afbd5349371","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:30dd53984343d08c36ed2b0220889b56372b36aa5edd6272ec205dd6af41c893","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":114795682},{"digest":"sha256:2730eae45ef1c76b86739732f904c4a314d12b290aaa193071a699d091171338","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19008},{"digest":"sha256:944aa133c745d75b47d396b2b633439bf77b70657e2fc215b31553e41d44e1d5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:5900d5f12dc549caae7229651c54c19cebca2419d34932a158199074cb526d45","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6107},{"digest":"sha256:3eb64866783444a45e80bb147c2452ac6db8dc9832563e6443bf5892b16acdf2","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185},{"digest":"sha256:fddb6f6a55080f584f09006f540fa114c8c590cb6219cbf5e1a0d66b9b08086f","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":7064120}],"manifest":"sha256:e56bee0c88f0eb121ba7b702674d9c2c214349d9955a19c3dcd31d2fc98aa18b","manifest_size":2189,"release":"HOLD","tag":"palaco-go13-pg18-a323:resolution052-offline"}
+          - lane: pg18-a324
+            plan: |
+              {"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17438690727,"lane":"pg18-a324","run":50802376892,"sha":"sha256:cd13476640224aefcdc17eb00a1aa4c37686fabbd3a4b0674a8a33b6a00258bc","size":7290595},"authorization":"DENY","base_config":"sha256:57b23a0326ee442e83b3d3fa027c5a148be0a392d7c91d1ca4e1e70131ee859a","base_image":"postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5","base_layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9b7e1e6003c93d7d6d29ceddd88f54da5af3ef40c9a7c117ba25feeddefdde90","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:c636fe474156f1a3e19326edfd3bcc4dbdf4ce2ef649704ae14929fd948977c5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900002},{"digest":"sha256:8a06bdb27c21d9177c4cc4d01ae0013d5e35c73466587536174120bb368b2445","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:242c5d565900091c2cf94a3d5525d2de099cad11e58238fce17558da98a9da5d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":115266573},{"digest":"sha256:f0f97016fb12c736e2b2854c567c4020620205ce50c3c5f5513ae151de385520","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19007},{"digest":"sha256:ca102eb59e0eb094f714b42cebd5a63a12dd83bea4de64f34f8682ff96f66a92","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:13930ab5cb14dd8cb804d951d341d54a3df5d9b4700545c3b9e60d8cbcb9d768","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:04d6f1f64405f4ef0b1742cd875f748658159e2ab86ec4ee2c59564bdf2e7d99","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":184}],"base_manifest":"sha256:3b0ef735388b2cb097fc29b8bb421d86d57d0ddbe7aa1fbd6493e06d65028503","config":{"digest":"sha256:92e150fa31dd82dea4d58e6cd7b1512e70bb351e6a1257c150f1bbedfbd65b30","mediaType":"application/vnd.oci.image.config.v1+json","size":9077},"diffids":["sha256:75c137aedfb2760f88629236cb7b797630aed0c3d91d626d1d1bb694878fc2ba","sha256:4d0273c37bdc514fffff95149ce8785621655581d2c069a31cf3038e08c308fa","sha256:364b86e7bc378a980468461c9c7fa8f825d173bbd7b512ad62757fee133eb7e6","sha256:81000a837ae268cccacb50c4ac69341aa6eaf11dbc1baba83ebb829c87299ae2","sha256:d948599f0e747cf5ceeb3302b4a67fde5edd06abbe9f61fd4d4e2fe4e4980294","sha256:26a545bd361b13e34447f803d18a6244c5bfcbb929135528c39d55c90e22d75b","sha256:7ca201ad0f726c7eaf249399e04994c30e26d3c9e06e43d6b371e3b25f8630bc","sha256:2343fb8f16ceba7c1a809c8517142814afe99462036a7aa83ef784bbb3312ad4","sha256:ac355b2037545737428ed497d5706127f23722edfa2f5f6d9ac7a75fd30d75c6","sha256:f6411fe3e305ae3d7f151e53dbfc5898a85c502f7f82038dad964014ffc586d4"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg18-a324","layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9b7e1e6003c93d7d6d29ceddd88f54da5af3ef40c9a7c117ba25feeddefdde90","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:c636fe474156f1a3e19326edfd3bcc4dbdf4ce2ef649704ae14929fd948977c5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900002},{"digest":"sha256:8a06bdb27c21d9177c4cc4d01ae0013d5e35c73466587536174120bb368b2445","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:242c5d565900091c2cf94a3d5525d2de099cad11e58238fce17558da98a9da5d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":115266573},{"digest":"sha256:f0f97016fb12c736e2b2854c567c4020620205ce50c3c5f5513ae151de385520","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19007},{"digest":"sha256:ca102eb59e0eb094f714b42cebd5a63a12dd83bea4de64f34f8682ff96f66a92","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:13930ab5cb14dd8cb804d951d341d54a3df5d9b4700545c3b9e60d8cbcb9d768","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:04d6f1f64405f4ef0b1742cd875f748658159e2ab86ec4ee2c59564bdf2e7d99","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":184},{"digest":"sha256:13ac788cf71acf378bedad56dfa3a29bbae2d3d84e9852b58c96d4ca3d7634c5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":7064185}],"manifest":"sha256:02cd272265ed049c9519e778ddc8474fcbad5931eaef2d0dcf942e5420d599ff","manifest_size":2189,"release":"HOLD","tag":"palaco-go13-pg18-a324:resolution052-offline"}
+
+    env:
+      LANE: ${{ matrix.lane }}
+      PLAN: ${{ matrix.plan }}
+      CANDIDATE: palaco-go13-${{ matrix.lane }}:resolution052-offline
+    steps:
+      - name: Acquire pinned 051 artifact and original base
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf 'HOLD / DENY
+          ' > evidence/authorization.txt
+          printf '%s
+          ' "$GITHUB_SHA" > evidence/source-commit.txt
+          printf '%s
+          ' "$GITHUB_RUN_ID" > evidence/source-run.txt
+          printf '%s
+          ' "$GITHUB_RUN_ATTEMPT" > evidence/source-attempt.txt
+          printf '%s
+          ' "$LANE" > evidence/lane.txt
+          printf '%s
+          ' "$PLAN" > plan.json
+          cp plan.json evidence/input-plan.json
+          id=$(python3 -c 'import json;print(json.load(open("plan.json"))["anchor"]["id"])')
+          image=$(python3 -c 'import json;print(json.load(open("plan.json"))["base_image"])')
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 33554432 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o source051.zip
+          docker version > evidence/docker-version.txt
+          docker pull --platform linux/amd64 "$image" > evidence/base-pull.log
+          docker image inspect --platform linux/amd64 "$image" > evidence/base-inspect.json
+          base_tag="palaco-go13-base-$LANE:resolution052-acquisition"
+          docker image tag "$image" "$base_tag"
+          docker image save --platform linux/amd64 --output base.tar "$base_tag"
+          sha256sum base.tar > evidence/base-archive-sha256.txt
+
+      - name: Reconstruct platform OCI archive from exact bytes without build
+        shell: bash
+        run: |
+          cat > candidate050.py <<'PALACO052FILE'
+          """Offline-input and candidate image contract verifier; no release authority."""
+          import hashlib,io,json,re,stat,tarfile,zipfile,sys
+          from pathlib import Path
+          MAXZIP=32*1024**2
+          def need(ok,msg):
+              if not ok:raise ValueError(msg)
+          def sha(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
+          def json_load(p):return json.loads(Path(p).read_text())
+          def blob(b,n,h):need(len(b)==n and sha(b)==h,'exact byte identity')
+          def unpack(path,a):
+              raw=Path(path).read_bytes();blob(raw,a['size'],a['sha'])
+              files={};seen=set()
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  rows=z.infolist();need(len(rows)<=200 and sum(r.file_size for r in rows)<=128*1024**2,'ZIP bounds')
+                  for r in rows:
+                      n=r.filename
+                      need(n not in seen and not r.flag_bits&1,'duplicate/encrypted ZIP');seen.add(n)
+                      need(re.fullmatch(r'[A-Za-z0-9@+_.-]+(?:/[A-Za-z0-9@+_.-]+)*/?',n) and all(t not in ('.','..') for t in n.rstrip('/').split('/')),'ZIP path')
+                      if r.is_dir():continue
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG),'ZIP nonregular')
+                      files[n]=z.read(r)
+              checked=set()
+              for line in files['SHA256SUMS'].decode().splitlines():
+                  m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9@+_./-]+)',line);need(m is not None,'manifest syntax')
+                  h,n=m.groups();need(n in files and n not in checked and n!='SHA256SUMS' and sha(files[n])[7:]==h,'manifest byte binding');checked.add(n)
+              need(checked==set(files)-{'SHA256SUMS'},'manifest coverage')
+              for k,v in [('source-commit.txt',a['commit']),('source-run.txt',str(a['run'])),('source-attempt.txt',str(a['attempt'])),('lane.txt',a['lane']),('authorization.txt','HOLD / DENY')]:
+                  need(files[k]==(v+'\n').encode(),'prior run identity')
+              return files
+
+          def stage(p,apkzip,gosuzip,out):
+              af=unpack(apkzip,p['anchor']);gf=unpack(gosuzip,p['gosu']['anchor'])
+              expected=set();entries={}
+              for pkg, v in p['packages'].items():
+                  n=f'{pkg}-{v["version"]}.apk'
+                  need(re.fullmatch(r'[a-z0-9+_.-]+\.apk',n),'package filename')
+                  b=af['apks/'+n];blob(b,v['bytes'],v['sha']);expected.add('apks/'+n);entries[n]=b
+              need(expected=={n for n in af if n.startswith('apks/')},'unexpected APK')
+              need({k[5:]:sha(v) for k,v in af.items() if k.startswith('keys/')}==p['keys'],'prior key inventory')
+              g=gf['gosu'];blob(g,p['gosu']['bytes'],p['gosu']['sha']);entries['gosu']=g
+              out=Path(out);out.mkdir(exist_ok=False);(out/'apks').mkdir();(out/'keys').mkdir()
+              for n,b in entries.items():(out/('apks/'+n if n.endswith('.apk') else n)).write_bytes(b)
+              for k in p['keys']:(out/'keys'/k).write_bytes(af['keys/'+k])
+              return {'state':'EXACT_ACQUIRED_BYTES_STAGED','apk_count':len(expected),'release':'HOLD','authorization':'DENY'}
+
+          def inspect_base(p,i):
+              root=p['image'].split('@')[1]
+              need(i['Os']=='linux' and i['Architecture']=='amd64','base platform')
+              need(i['Id'] in (root,p['platform_manifest'],p['config']),'base object identity')
+              need(any(x in i['RepoDigests'] for x in ('postgres@'+root,'docker.io/library/postgres@'+root,'library/postgres@'+root)),'base repository digest')
+              need(i['RootFS']['Layers']==p['diffids'],'base DiffIDs')
+
+          def installed(raw):
+              rows={}
+              for block in raw.decode().strip().split('\n\n'):
+                  fields={}
+                  for ln in block.splitlines():
+                      if ln[:2] in ('P:','V:','A:'):
+                          need(ln[0] not in fields,'duplicate APK identity');fields[ln[0]]=ln[2:]
+                  need(set(fields)=={'P','V','A'} and fields['P'] not in rows,'invalid APK inventory')
+                  rows[fields['P']]=(fields['V'],fields['A'])
+              return rows
+
+          def compare_packages(p,b,c):
+              before,after=installed(b),installed(c)
+              need(set(before)==set(after),'unexpected addition/removal')
+              delta={k for k in before if before[k]!=after[k]}
+              need(delta==set(p['packages']),'unexpected or missing package changes')
+              for k,v in p['packages'].items():
+                  need(after[k][0]==v['version'] and after[k][1]==v['arch'] and before[k][1] in ('x86_64','noarch'),'installed package exact version or architecture')
+              return {'before_count':len(before),'after_count':len(after),'changes':{k:{'before':before[k][0],'after':after[k][0],'before_arch':before[k][1],'after_arch':after[k][1]} for k in sorted(delta)}}
+
+          CONFIG_FIELDS=('User','Env','Entrypoint','Cmd','WorkingDir','Volumes','ExposedPorts','StopSignal','Healthcheck','Labels','OnBuild','Shell')
+          def inspect_candidate(p,b,c):
+              inspect_base(p,b)
+              need(c['Os']=='linux' and c['Architecture']=='amd64','candidate platform')
+              layers=c['RootFS']['Layers'];need(layers[:len(p['diffids'])]==p['diffids'] and len(layers)==len(p['diffids'])+1,'candidate layer ancestry')
+              for k in CONFIG_FIELDS:need(b['Config'].get(k)==c['Config'].get(k),'runtime config changed: '+k)
+              return layers
+
+          def export_config(path,tag,inspect):
+              with tarfile.open(path,'r:') as t:
+                  members=t.getmembers();need(len(members)<500 and len({m.name for m in members})==len(members),'image archive member bound')
+                  def read(n,limit=8*1024**2):
+                      x=t.getmember(n);need(x.isfile() and x.size<=limit,'image metadata member');return t.extractfile(x).read()
+                  m=json.loads(read('manifest.json'));need(type(m) is list and len(m)==1 and m[0].get('RepoTags')==[tag],'export exact tag')
+                  name=m[0]['Config'];need(re.fullmatch(r'(?:blobs/sha256/)?[a-f0-9]{64}(?:\.json)?',name),'config member name')
+                  raw=read(name);digest=sha(raw);need(name.rsplit('/',1)[-1].removesuffix('.json')==digest[7:],'export config bytes')
+                  config=json.loads(raw);need(config['architecture']=='amd64' and config['os']=='linux' and config['rootfs']['diff_ids']==inspect['RootFS']['Layers'],'export config/platform')
+                  need(len(m[0]['Layers'])==len(inspect['RootFS']['Layers']),'export layer count')
+                  # Docker may expose a config ID or the manifest ID. In the latter case
+                  # bind the manifest object's exact bytes to the config and layer descriptors.
+                  if inspect['Id']!=digest:
+                      ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'inspect digest')
+                      mr=read('blobs/sha256/'+ident[7:]);need(sha(mr)==ident,'inspect manifest bytes')
+                      md=json.loads(mr);need(md['config']['digest']==digest and md['config']['size']==len(raw),'manifest config binding')
+                      need(len(md['layers'])==len(m[0]['Layers']),'manifest layer count')
+                  return raw
+
+          def scan_summary(p,config,scan):
+              need(scan.get('SchemaVersion')==2,'scanner schema')
+              m=scan['Metadata'];cfg=json.loads(config);diffids=cfg['rootfs']['diff_ids']
+              need(m['DiffIDs']==diffids,'scan DiffID mismatch')
+              need(m['ImageID']==sha(config),'scan config ID mismatch')
+              observed=m['ImageConfig'];expect=json.loads(config)
+              # Trivy serializes history timestamps to seconds in known 048 reports.
+              for a,b in zip(expect.get('history',[]),observed.get('history',[])):
+                  t=a.get('created')
+                  if type(t) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z',t) and b.get('created')==t.split('.')[0]+'Z':a['created']=b['created']
+              need(expect==observed,'scanner config projection')
+              need(scan.get('Trivy',{}).get('Version')=='0.76.0','scanner version')
+              res=scan['Results'];need(type(res) is list and res,'scanner results')
+              os_rows=[r for r in res if r.get('Class')=='os-pkgs' and r.get('Type')=='alpine']
+              need(len(os_rows)==1,'Alpine scan inventory')
+              pkgs=os_rows[0].get('Packages');need(type(pkgs) is list,'scanner package inventory absent')
+              for k,v in p['packages'].items():
+                  hits=[q for q in pkgs if q.get('Name')==k];need(len(hits)==1 and hits[0].get('Version')==v['version'],'scanner installed version: '+k)
+              counts={k:0 for k in ('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')};gosu=[]
+              for row in res:
+                  for v in row.get('Vulnerabilities') or []:
+                      sev=v['Severity'];need(sev in counts,'unknown severity label');counts[sev]+=1
+                      if row.get('Target')=='usr/local/bin/gosu' and sev in ('CRITICAL','HIGH','UNKNOWN'):gosu.append(v['VulnerabilityID'])
+              return {'counts':counts,'blocking_count':sum(counts[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'gosu_blocking_count':len(gosu),'release':'HOLD','authorization':'DENY'}
+
+          def main():
+              op=sys.argv[1];p=json_load('plan.json');ev=Path('evidence')
+              if op=='stage':
+                  r=stage(p,'apk.zip','gosu.zip','context/inputs')
+              elif op=='base':
+                  inspect_base(p,json_load(ev/'base-inspect.json')[0]);r={'base_verified':True}
+              elif op=='candidate':
+                  b=json_load(ev/'base-inspect.json')[0];c=json_load(ev/'candidate-inspect.json')[0]
+                  layers=inspect_candidate(p,b,c)
+                  r=compare_packages(p,(ev/'base-installed.txt').read_bytes(),(ev/'candidate-installed.txt').read_bytes())
+                  need((ev/'candidate-gosu-sha256.txt').read_text().split()[0]==p['gosu']['sha'][7:],'installed gosu bytes')
+                  need((ev/'base-entrypoint-sha256.txt').read_bytes()==(ev/'candidate-entrypoint-sha256.txt').read_bytes(),'entrypoint changed')
+                  need((ev/'base-postgres-version.txt').read_bytes()==(ev/'candidate-postgres-version.txt').read_bytes(),'postgres version changed')
+                  need((ev/'base-psql-version.txt').read_bytes()==(ev/'candidate-psql-version.txt').read_bytes(),'psql version changed')
+                  need(b'not found' not in (ev/'candidate-ldd.txt').read_bytes() and (ev/'candidate-ldd.txt').stat().st_size>0,'unresolved postgres linkage')
+                  raw=export_config('candidate-image.tar',sys.argv[2],c);(ev/'candidate-config.json').write_bytes(raw)
+                  r.update(config_digest=sha(raw),diffids=layers,candidate_tag=sys.argv[2],state='OFFLINE_INSTALL_CONTRACT_VERIFIED')
+              elif op=='scan':
+                  r=scan_summary(p,(ev/'candidate-config.json').read_bytes(),json_load(ev/'scan.json'))
+              else:raise ValueError('operation')
+              r.update(release='HOLD',authorization='DENY')
+              (ev/(op+'-receipt.json')).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          if __name__=='__main__':main()
+          PALACO052FILE
+          cp candidate050.py evidence/candidate050.py
+          cat > custody051.py <<'PALACO052FILE'
+          """Preserve new candidate manifest, raw added-layer payload and verify all DiffIDs on runner."""
+          import hashlib,io,tarfile,gzip,json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX_META=8*1024**2
+          MAX_LAYER=1024**3
+          MAX_EXPANDED=2*1024**3
+
+          def digest_stream(f,max_size):
+              h=hashlib.sha256();n=0
+              for b in iter(lambda:f.read(1024*1024),b''):
+                  n+=len(b);need(n<=max_size,'stream bound');h.update(b)
+              return 'sha256:'+h.hexdigest(),n
+
+          def verify_payload(raw,desc,diff):
+              need(type(raw) is bytes and 0<len(raw)<=MAX_LAYER,'layer size')
+              actual=sha(raw)
+              if actual==desc['digest']:
+                  need(len(raw)==desc['size'],'descriptor size')
+                  stream=io.BytesIO(raw)
+                  if desc['mediaType'].endswith(('+gzip','.gzip')):stream=gzip.GzipFile(fileobj=stream)
+                  else:need(desc['mediaType'].endswith('.tar'),'compression type')
+                  result,n=digest_stream(stream,MAX_EXPANDED);need(result==diff,'layer DiffID')
+                  exact=True
+              else:
+                  need(actual==diff,'layer digest mismatch');n=len(raw);exact=False
+              return {'raw_digest':actual,'diffid':diff,'bytes':len(raw),'expanded_bytes':n,'descriptor_payload_exact':exact}
+
+          def custody(path,tag,inspect,config,p,out):
+              need(path.stat().st_size<=MAX_EXPANDED,'tar size')
+              with tarfile.open(path,'r:') as tar:
+                  rows=tar.getmembers();need(len(rows)<=1024 and len({m.name for m in rows})==len(rows),'archive member bounds')
+                  def read(n,limit=MAX_META):
+                      m=tar.getmember(n);need(m.isfile() and 0<m.size<=limit,'archive file bound')
+                      b=tar.extractfile(m).read();need(len(b)==m.size,'archive read');return b
+                  compat=read('manifest.json');m=json.loads(compat);need(len(m)==1 and m[0]['RepoTags']==[tag],'tag binding')
+                  c=m[0];need(read(c['Config'])==config,'config identity')
+                  layers=json.loads(config)['rootfs']['diff_ids'];need(layers==inspect['RootFS']['Layers'] and layers[:-1]==p['diffids'],'ancestry')
+                  ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'manifest ID')
+                  manifest=read('blobs/sha256/'+ident[7:]);need(sha(manifest)==ident,'manifest raw bytes')
+                  md=json.loads(manifest);need(md['schemaVersion']==2 and md['config']['digest']==sha(config) and md['config']['size']==len(config),'manifest config')
+                  descs=md['layers'];paths=c['Layers'];need(len(descs)==len(paths)==len(layers),'layer count')
+                  index=read('index.json');idx=json.loads(index)
+                  # Docker export index may point at manifest directly (selected platform).
+                  need(any(d.get('digest')==ident and d.get('size')==len(manifest) for d in idx['manifests']),'index manifest binding')
+                  receipts=[]
+                  for j,(d,n,diff) in enumerate(zip(descs,paths,layers)):
+                      need(n in ('blobs/sha256/'+d['digest'][7:],'blobs/sha256/'+diff[7:]),'layer member path')
+                      raw=read(n,MAX_LAYER)
+                      r=verify_payload(raw,d,diff);need(n.endswith(r['raw_digest'][7:]),'layer path digest')
+                      receipts.append(r)
+                      if j==len(layers)-1:(out/'delta-layer.blob').write_bytes(raw)
+                  (out/'candidate-manifest.json').write_bytes(manifest)
+                  (out/'candidate-index.json').write_bytes(index)
+                  (out/'candidate-save-manifest.json').write_bytes(compat)
+              receipt={'state':'DELTA_AND_MANIFEST_RETAINED','candidate_manifest':ident,'config_digest':sha(config),'base_diffids':p['diffids'],'layers':receipts,'release':'HOLD','authorization':'DENY'}
+              (out/'custody-receipt.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+              return receipt
+          if __name__=='__main__':
+              ev=Path('evidence')
+              custody(Path('candidate-image.tar'),sys.argv[1],json.loads((ev/'candidate-inspect.json').read_text())[0],(ev/'candidate-config.json').read_bytes(),json.loads(Path('plan.json').read_text()),ev)
+          PALACO052FILE
+          cp custody051.py evidence/custody051.py
+          cat > reconstruct052.py <<'PALACO052FILE'
+          """Exact platform-level OCI reconstruction. No image build, extraction or release."""
+          import hashlib,io,json,re,tarfile,sys
+          from pathlib import Path
+          from candidate050 import need,sha,unpack
+          from custody051 import verify_payload,digest_stream
+          MAX_ARCHIVE=1024**3
+          MAX_META=8*1024**2
+          PLATFORM={'architecture':'amd64','os':'linux'}
+          def path(d):
+              need(type(d) is str and re.fullmatch(r'sha256:[0-9a-f]{64}',d),'digest syntax')
+              return 'blobs/sha256/'+d[7:]
+          def exact(raw,d,size):
+              need(len(raw)==size and sha(raw)==d,'exact descriptor bytes')
+          def jbytes(obj):return json.dumps(obj,sort_keys=True,separators=(',',':')).encode()
+          def archive_digest(f):
+              with open(f,'rb') as s:return digest_stream(s,MAX_ARCHIVE)
+          def members(t):
+              m=t.getmembers()
+              need(len(m)<=1024 and len({x.name for x in m})==len(m),'tar member inventory')
+              return {x.name:x for x in m}
+          def read(t,rows,n,limit):
+              m=rows[n];need(m.isfile() and 0<m.size<=limit,'tar regular member and bound')
+              raw=t.extractfile(m).read();need(len(raw)==m.size,'tar member length')
+              return raw
+          def validate_plan(p):
+              need(p['release']=='HOLD' and p['authorization']=='DENY','authority')
+              need(p['lane'] in ('pg17-a323','pg17-a324','pg18-a323','pg18-a324') and p['tag']==f"palaco-go13-{p['lane']}:resolution052-offline",'lane/tag')
+              need(len(p['layers'])==len(p['diffids'])==len(p['base_layers'])+1 and p['base_layers']==p['layers'][:-1],'ordered base lineage')
+              for d in p['layers']:
+                  path(d['digest']);need(type(d['size']) is int and 0<d['size']<=MAX_ARCHIVE and d['mediaType']=='application/vnd.oci.image.layer.v1.tar+gzip','compressed descriptor')
+              for d in p['diffids']:path(d)
+          def check_meta(p,manifest,config):
+              exact(manifest,p['manifest'],p['manifest_size'])
+              exact(config,p['config']['digest'],p['config']['size'])
+              m=json.loads(manifest);c=json.loads(config)
+              need(m['schemaVersion']==2 and m['mediaType']=='application/vnd.oci.image.manifest.v1+json' and m['layers']==p['layers'] and m['config']==p['config'],'candidate manifest contract')
+              need(c['architecture']=='amd64' and c['os']=='linux' and c['rootfs']['type']=='layers' and c['rootfs']['diff_ids']==p['diffids'],'candidate config contract')
+          def idx(p):
+              tag=p['tag']
+              return {'schemaVersion':2,'mediaType':'application/vnd.oci.image.index.v1+json','manifests':[{'mediaType':'application/vnd.oci.image.manifest.v1+json','digest':p['manifest'],'size':p['manifest_size'],'annotations':{'io.containerd.image.name':'docker.io/library/'+tag,'org.opencontainers.image.ref.name':tag.split(':')[1]},'platform':PLATFORM}]}
+          def compat(p):
+              return [{'Config':path(p['config']['digest']),'RepoTags':[p['tag']],'Layers':[path(x['digest']) for x in p['layers']]}]
+          def payload(raw,d,diff):
+              r=verify_payload(raw,d,diff)
+              need(r['descriptor_payload_exact'] and r['raw_digest']==d['digest'] and r['bytes']==d['size'],'compressed blob required')
+              return r
+          def add(t,n,b):
+              m=tarfile.TarInfo(n);m.size=len(b);m.mode=0o644;m.mtime=0;m.uid=m.gid=0
+              t.addfile(m,io.BytesIO(b))
+          def assemble(p,source,base,out):
+              validate_plan(p)
+              f=unpack(source,p['anchor'])
+              manifest=f['candidate-manifest.json'];config=f['candidate-config.json'];delta=f['delta-layer.blob']
+              check_meta(p,manifest,config);payload(delta,p['layers'][-1],p['diffids'][-1])
+              need(Path(base).stat().st_size<=MAX_ARCHIVE,'base archive size')
+              dest=Path(out);tmp=dest.with_suffix('.partial')
+              need(not dest.exists() and not tmp.exists(),'no overwrite')
+              try:
+                  with tarfile.open(base,'r:') as bt,tarfile.open(tmp,'x:',format=tarfile.USTAR_FORMAT) as t:
+                      rows=members(bt)
+                      bm=read(bt,rows,path(p['base_manifest']),MAX_META)
+                      need(sha(bm)==p['base_manifest'],'original base manifest bytes')
+                      b=json.loads(bm);need(b['layers']==p['base_layers'] and b['config']['digest']==p['base_config'],'base manifest descriptors')
+                      bc=read(bt,rows,path(p['base_config']),MAX_META)
+                      exact(bc,p['base_config'],b['config']['size'])
+                      need(json.loads(bc)['rootfs']['diff_ids']==p['diffids'][:-1],'base DiffIDs')
+                      add(t,'oci-layout',jbytes({'imageLayoutVersion':'1.0.0'}))
+                      add(t,'index.json',jbytes(idx(p)));add(t,'manifest.json',jbytes(compat(p)))
+                      add(t,path(p['manifest']),manifest);add(t,path(p['config']['digest']),config)
+                      seen=set()
+                      for i,(d,diff) in enumerate(zip(p['layers'],p['diffids'])):
+                          n=path(d['digest']);raw=delta if i==len(p['base_layers']) else read(bt,rows,n,d['size'])
+                          payload(raw,d,diff)
+                          if n not in seen:add(t,n,raw);seen.add(n)
+                  verify(p,tmp)
+                  tmp.rename(dest)
+              except BaseException:
+                  tmp.unlink(missing_ok=True);raise
+              return verify(p,dest)
+          def verify(p,archive,export=False):
+              validate_plan(p);h,size=archive_digest(archive)
+              with tarfile.open(archive,'r:') as t:
+                  rows=members(t)
+                  md=read(t,rows,path(p['manifest']),MAX_META);cfg=read(t,rows,path(p['config']['digest']),MAX_META);check_meta(p,md,cfg)
+                  index=json.loads(read(t,rows,'index.json',MAX_META))
+                  need(json.loads(read(t,rows,'oci-layout',MAX_META))=={'imageLayoutVersion':'1.0.0'},'layout')
+                  if export:
+                      need(len(index['manifests'])==1 and all(index['manifests'][0].get(k)==v for k,v in idx(p)['manifests'][0].items() if k!='annotations'),'re-export index')
+                  else:
+                      need(index==idx(p),'transport index')
+                      need(set(rows)=={'oci-layout','index.json','manifest.json',path(p['manifest']),path(p['config']['digest'])}|{path(d['digest']) for d in p['layers']},'transport member set')
+                  need(json.loads(read(t,rows,'manifest.json',MAX_META))==compat(p),'compatibility manifest')
+                  receipts=[]
+                  for d,diff in zip(p['layers'],p['diffids']):
+                      raw=read(t,rows,path(d['digest']),d['size']);receipts.append(payload(raw,d,diff))
+              return {'state':'EXACT_PLATFORM_IMAGE_VERIFIED','lane':p['lane'],'archive_sha256':h,'archive_bytes':size,'manifest':p['manifest'],'config':p['config']['digest'],'layers':receipts,'transport_index_is_original_build_index':False,'release':'HOLD','authorization':'DENY'}
+          def check_inspect(p,inspect):
+              i=inspect[0];d=i['Descriptor']
+              need(i['Id']==p['manifest']==d['digest'] and d['size']==p['manifest_size'] and d['mediaType']=='application/vnd.oci.image.manifest.v1+json','loaded selected manifest')
+              need(i['Os']=='linux' and i['Architecture']=='amd64' and i['RootFS']['Layers']==p['diffids'],'loaded platform and DiffIDs')
+              need(p['tag'] in i['RepoTags'],'loaded local tag')
+          if __name__=='__main__':
+              p=json.loads(Path(sys.argv[2]).read_text())
+              mode=sys.argv[1]
+              if mode=='assemble':r=assemble(p,*sys.argv[3:6])
+              elif mode=='verify':r=verify(p,sys.argv[3],export='--export' in sys.argv[4:])
+              elif mode=='inspect':check_inspect(p,json.loads(Path(sys.argv[3]).read_text()));r={'state':'LOADED_SELECTED_MANIFEST_MATCH','manifest':p['manifest'],'authorization':'DENY','release':'HOLD'}
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO052FILE
+          cp reconstruct052.py evidence/reconstruct052.py
+          cat > runtime052.sh <<'PALACO052FILE'
+          #!/usr/bin/env bash
+          # Synthetic data only. Local, disposable network-none database, no deployment.
+          set -euo pipefail
+          suffix="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${LANE}"
+          name="palaco052-${suffix}"
+          vol="palaco052-data-${suffix}"
+          ev="$PWD/evidence"
+          mkdir -p "$ev/runtime"
+          log="$ev/runtime"
+          image_id=$(docker image inspect --platform linux/amd64 -f '{{.Id}}' "$CANDIDATE")
+          printf '%s\n' "$image_id" > "$log/image-id.txt"
+          docker image inspect "$CANDIDATE" > "$log/image-root-inspect.json"
+          cleanup() {
+            if docker container inspect "$name" >/dev/null 2>&1; then
+              docker logs "$name" > "$log/final-container.log" 2>&1 || true
+              docker rm -f -v "$name" >/dev/null || true
+            fi
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+          }
+           # Reject pre-existing names; never reuse unrelated resources.
+          ! docker container inspect "$name" >/dev/null 2>&1
+          ! docker volume inspect "$vol" >/dev/null 2>&1
+          docker volume create --label palaco.scope=synthetic-runtime-052 "$vol" >/dev/null
+          trap cleanup EXIT
+          docker run --pull=never --rm --platform linux/amd64 --network none --read-only --user postgres --cap-drop ALL --security-opt no-new-privileges --entrypoint id "$CANDIDATE" -u > "$log/postgres-uid.txt"
+          docker run --pull=never --rm --platform linux/amd64 --network none --read-only --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges --entrypoint gosu "$CANDIDATE" postgres id -u > "$log/gosu-uid.txt"
+          cmp "$log/postgres-uid.txt" "$log/gosu-uid.txt"
+          test "$(cat "$log/postgres-uid.txt")" -ne 0
+          start() {
+            local phase=$1
+            docker run --pull=never -d --name "$name" --platform linux/amd64 --network none --cap-drop ALL \
+              --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
+              --security-opt no-new-privileges --mount "type=volume,source=$vol,target=/palaco-data" \
+              -e PGDATA=/palaco-data/pgdata -e POSTGRES_PASSWORD=palaco052-synthetic-only \
+              -e 'POSTGRES_INITDB_ARGS=--auth-local=peer --auth-host=scram-sha-256' \
+              "$CANDIDATE" postgres -c 'listen_addresses=' > "$log/$phase-container-id.txt"
+            for i in $(seq 1 60); do
+              if docker exec --user postgres "$name" sh -c 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres -d postgres'; then break; fi
+              if [ "$i" = 60 ]; then docker logs "$name"; return 1; fi
+              sleep 2
+            done
+            docker container inspect "$name" > "$log/$phase-inspect.json"
+            docker exec --user postgres "$name" sh -c 'awk "/^Uid:/{print \$2}" /proc/1/status' > "$log/$phase-server-uid.txt"
+            cmp "$log/postgres-uid.txt" "$log/$phase-server-uid.txt"
+            docker exec --user postgres "$name" psql -X -v ON_ERROR_STOP=1 -At -U postgres -d postgres -c "SELECT current_user||'|'||current_setting('listen_addresses')||'|'||current_setting('server_version_num')" > "$log/$phase-server.txt"
+            docker exec --user postgres "$name" sha256sum /usr/local/bin/gosu > "$log/$phase-gosu-sha256.txt"
+          }
+          sql() { docker exec -i --user postgres "$name" psql -X -q -v ON_ERROR_STOP=1 -At -U postgres -d "$1"; }
+          query="SELECT string_agg(id::text||':'||payload,',' ORDER BY id) FROM palaco_test;"
+          start first
+          sql postgres <<'SQL' > "$log/transactions.txt"
+          CREATE TABLE palaco_test (id integer PRIMARY KEY, payload text NOT NULL);
+          BEGIN;
+          INSERT INTO palaco_test VALUES (1,'foundation'),(2,'citadel');
+          COMMIT;
+          BEGIN;
+          INSERT INTO palaco_test VALUES (3,'rollback');
+          ROLLBACK;
+          SELECT string_agg(id::text||':'||payload,',' ORDER BY id) FROM palaco_test;
+          SQL
+          test "$(cat "$log/transactions.txt")" = '1:foundation,2:citadel'
+          docker exec --user postgres "$name" pg_dump -Fc -U postgres -d postgres > "$log/synthetic-backup.dump"
+          test -s "$log/synthetic-backup.dump"
+          docker exec --user postgres "$name" createdb -U postgres palaco_restore
+          docker exec -i --user postgres "$name" pg_restore --exit-on-error --no-owner --no-privileges -U postgres -d palaco_restore < "$log/synthetic-backup.dump"
+          printf '%s\n' "$query" | sql palaco_restore > "$log/restored.txt"
+          cmp "$log/transactions.txt" "$log/restored.txt"
+          docker stop --time 30 "$name" > "$log/stop.txt"
+          docker container inspect "$name" > "$log/stopped-inspect.json"
+          docker logs "$name" > "$log/initial-container.log" 2>&1
+          docker rm -v "$name" >/dev/null
+          start recreated
+          printf '%s\n' "$query" | sql postgres > "$log/persistent.txt"
+          cmp "$log/transactions.txt" "$log/persistent.txt"
+          printf '%s\n' "$query" | sql palaco_restore > "$log/persistent-restore.txt"
+          cmp "$log/transactions.txt" "$log/persistent-restore.txt"
+          docker stop --time 30 "$name" > "$log/final-stop.txt"
+          docker container inspect "$name" > "$log/final-stopped-inspect.json"
+          docker logs "$name" > "$log/final-container.log" 2>&1
+          docker rm -v "$name" >/dev/null
+          docker volume rm "$vol" > "$log/removed-volume.txt"
+          trap - EXIT
+          printf 'SYNTHETIC_RUNTIME_EXECUTED\n' > "$log/completed.txt"
+          PALACO052FILE
+          cp runtime052.sh evidence/runtime052.sh
+          cat > runtime_verify052.py <<'PALACO052FILE'
+          """Reconcile runtime observations with exact candidate and synthetic transaction contract."""
+          import json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha
+          EXPECTED=b'1:foundation,2:citadel\n'
+          def image_root(install_log):
+              roots=set(re.findall(rb'exporting manifest list (sha256:[0-9a-f]{64})',install_log))
+              need(len(roots)==1,'unique build root index receipt')
+              return next(iter(roots)).decode()
+          def verify(files,p,lane,run,attempt,candidate,root):
+
+              def f(n):return files[n]
+              def j(n):return json.loads(f(n))[0]
+              ident=f('image-id.txt').decode().strip()
+              need(ident==candidate['Id'] and re.fullmatch(r'sha256:[0-9a-f]{64}',root),'runtime image identity')
+              descriptor=candidate['Descriptor']
+              need(descriptor['digest']==ident and descriptor.get('platform')=={'architecture':'amd64','os':'linux'},'selected manifest descriptor')
+              if 'image-root-inspect.json' in files:
+                  ri=j('image-root-inspect.json')
+                  need(ri['Id'] in (root,ident) and ri['Descriptor']['digest']==ri['Id'],'root index inspect binding')
+              def image_matches(c):
+                  return c['Image'] in (root,ident,p['config']['digest']) and c.get('ImageManifestDescriptor')==descriptor
+
+              uid=f('postgres-uid.txt');need(re.fullmatch(rb'[1-9][0-9]*\n',uid) and f('gosu-uid.txt')==uid,'nonroot gosu identity')
+              volume=f'palaco052-data-{run}-{attempt}-{lane}'
+              name=f'palaco052-{run}-{attempt}-{lane}'
+              seen=set()
+              for phase in ('first','recreated'):
+                  c=j(phase+'-inspect.json')
+                  cid=f(phase+'-container-id.txt').decode().strip()
+                  need(re.fullmatch(r'[0-9a-f]{64}',cid) and c['Id']==cid and image_matches(c) and cid not in seen,'container identity / recreation');seen.add(cid)
+                  need(c['Name']=='/'+name and c['State']['Running'] is True,'running container')
+                  h=c['HostConfig']
+                  need(h['NetworkMode']=='none' and h['Privileged'] is False and h.get('PortBindings') in ({},None) and h.get('PublishAllPorts') is False,'network/port isolation')
+                  need(set(h.get('CapDrop',[]))=={'ALL'} and set(h.get('CapAdd',[]))=={'CAP_CHOWN','CAP_DAC_OVERRIDE','CAP_FOWNER','CAP_SETUID','CAP_SETGID'} or set(h.get('CapDrop',[]))=={'ALL'} and set(h.get('CapAdd',[]))=={'CHOWN','DAC_OVERRIDE','FOWNER','SETUID','SETGID'},'capability scope')
+                  need('no-new-privileges' in ' '.join(h.get('SecurityOpt') or []),'no new privileges')
+                  mounts=c['Mounts'];need(all(m['Type']=='volume' for m in mounts),'no host bind mounts')
+                  need(sum(m.get('Name')==volume and m['Destination']=='/palaco-data' and m['RW'] is True for m in mounts)==1,'isolated named volume')
+                  need(f(phase+'-server-uid.txt')==uid,'postgres nonroot server')
+                  raw=f(phase+'-server.txt');major=17 if lane.startswith('pg17') else 18
+                  need(re.fullmatch(rb'postgres\|\|[0-9]{6}\n',raw) and int(raw.decode().split('|')[-1])//10000==major,'postgres socket-only version')
+                  need(f(phase+'-gosu-sha256.txt').decode().split()[0]==p['gosu']['sha'][7:],'runtime gosu bytes')
+              for phase,cid in (('stopped',f('first-container-id.txt')),('final-stopped',f('recreated-container-id.txt'))):
+                  c=j(phase+'-inspect.json')
+                  need(c['Id']==cid.decode().strip() and image_matches(c) and c['State']['Running'] is False and c['State']['ExitCode']==0,'clean shutdown')
+              for n in ('transactions.txt','restored.txt','persistent.txt','persistent-restore.txt'):need(f(n)==EXPECTED,'synthetic data mismatch: '+n)
+              dump=f('synthetic-backup.dump');need(5<len(dump)<=1024*1024 and dump[:5]==b'PGDMP','custom-format backup')
+              need(f('removed-volume.txt')==(volume+'\n').encode() and f('completed.txt')==b'SYNTHETIC_RUNTIME_EXECUTED\n','cleanup receipt')
+              return {'state':'SYNTHETIC_RUNTIME_CONTRACT_RECONCILED','image_id':ident,'loaded_root_id':root,'root_inspect_present':'image-root-inspect.json' in files,'nonroot_uid':int(uid),'container_ids':sorted(seen),'backup_sha256':sha(dump),'checks':['gosu_nonroot','entrypoint_nonroot','socket_only','commit_rollback','backup_restore','container_recreation','persistent_original','persistent_restore','clean_shutdown','volume_cleanup'],'release':'HOLD','authorization':'DENY'}
+          if __name__=='__main__':
+              ev=Path('evidence');files={p.name:p.read_bytes() for p in (ev/'runtime').iterdir() if p.is_file()}
+              r=verify(files,json.loads(Path('plan.json').read_text()),(ev/'lane.txt').read_text().strip(),(ev/'source-run.txt').read_text().strip(),(ev/'source-attempt.txt').read_text().strip(),json.loads((ev/'candidate-inspect.json').read_text())[0],json.loads((ev/'runtime'/'image-root-inspect.json').read_text())[0]['Id'])
+              (ev/'runtime-receipt.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          PALACO052FILE
+          cp runtime_verify052.py evidence/runtime_verify052.py
+          set -euo pipefail
+          python3 reconstruct052.py assemble plan.json source051.zip base.tar recovered.tar > evidence/reconstruction-receipt.json
+          python3 reconstruct052.py verify plan.json recovered.tar > evidence/independent-archive-receipt.json
+          cmp evidence/reconstruction-receipt.json evidence/independent-archive-receipt.json
+          sha256sum -c evidence/base-archive-sha256.txt
+          # Separate the recovered image from prior local names; never pull it by tag.
+          ! docker image inspect "$CANDIDATE" >/dev/null 2>&1
+          docker image load --platform linux/amd64 --input recovered.tar > evidence/load.log
+          docker image inspect --platform linux/amd64 "$CANDIDATE" > evidence/candidate-inspect.json
+          python3 reconstruct052.py inspect plan.json evidence/candidate-inspect.json > evidence/load-receipt.json
+          docker image save --platform linux/amd64 --output reexport.tar "$CANDIDATE"
+          python3 reconstruct052.py verify plan.json reexport.tar --export > evidence/reexport-receipt.json
+
+      - name: Test recovered image in isolated synthetic runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash runtime052.sh
+          python3 runtime_verify052.py
+
+      - name: Preserve exact independently loadable OCI transport
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-052-oci-${{ matrix.lane }}
+          path: recovered.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Record evidence manifest and gate
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 - <<'PY052'
+          import json
+          from pathlib import Path
+          p=Path('evidence')
+          r={n:(p/(n+'-receipt.json')).is_file() for n in ('reconstruction','independent-archive','load','reexport','runtime')}
+          r.update(release='HOLD',authorization='DENY')
+          (p/'status.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'
+          ')
+          PY052
+          cd evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      - name: Preserve recovery evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-052-${{ matrix.lane }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
