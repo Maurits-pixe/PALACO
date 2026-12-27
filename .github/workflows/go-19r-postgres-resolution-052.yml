@@ -369,7 +369,12 @@ jobs:
                   index=json.loads(read(t,rows,'index.json',MAX_META))
                   need(json.loads(read(t,rows,'oci-layout',MAX_META))=={'imageLayoutVersion':'1.0.0'},'layout')
                   if export:
-                      need(len(index['manifests'])==1 and all(index['manifests'][0].get(k)==v for k,v in idx(p)['manifests'][0].items() if k!='annotations'),'re-export index')
+                      need(len(index['manifests'])==1,'re-export index count')
+                      entry=index['manifests'][0]
+                      need(all(entry.get(k)==v for k,v in idx(p)['manifests'][0].items() if k not in ('annotations','platform')),'re-export selected manifest descriptor')
+                      # A local single-manifest store can omit optional platform on the index.
+                      # The exact config above already binds architecture and OS.
+                      need(entry.get('platform',PLATFORM)==PLATFORM,'re-export platform')
                   else:
                       need(index==idx(p),'transport index')
                       need(set(rows)=={'oci-layout','index.json','manifest.json',path(p['manifest']),path(p['config']['digest'])}|{path(d['digest']) for d in p['layers']},'transport member set')
@@ -496,12 +501,13 @@ jobs:
               ident=f('image-id.txt').decode().strip()
               need(ident==candidate['Id'] and re.fullmatch(r'sha256:[0-9a-f]{64}',root),'runtime image identity')
               descriptor=candidate['Descriptor']
-              need(descriptor['digest']==ident and descriptor.get('platform')=={'architecture':'amd64','os':'linux'},'selected manifest descriptor')
+              need(descriptor['digest']==ident and descriptor.get('platform',{'architecture':'amd64','os':'linux'})=={'architecture':'amd64','os':'linux'} and candidate['Architecture']=='amd64' and candidate['Os']=='linux','selected manifest descriptor')
               if 'image-root-inspect.json' in files:
                   ri=j('image-root-inspect.json')
                   need(ri['Id'] in (root,ident) and ri['Descriptor']['digest']==ri['Id'],'root index inspect binding')
               def image_matches(c):
-                  return c['Image'] in (root,ident,p['config']['digest']) and c.get('ImageManifestDescriptor')==descriptor
+                  d=c.get('ImageManifestDescriptor') or {}
+                  return c['Image'] in (root,ident,p['config']['digest']) and all(d.get(k)==descriptor.get(k) for k in ('digest','size','mediaType')) and d.get('platform',{'architecture':'amd64','os':'linux'})=={'architecture':'amd64','os':'linux'}
 
               uid=f('postgres-uid.txt');need(re.fullmatch(rb'[1-9][0-9]*\n',uid) and f('gosu-uid.txt')==uid,'nonroot gosu identity')
               volume=f'palaco052-data-{run}-{attempt}-{lane}'
@@ -546,6 +552,15 @@ jobs:
           docker image inspect --platform linux/amd64 "$CANDIDATE" > evidence/candidate-inspect.json
           python3 reconstruct052.py inspect plan.json evidence/candidate-inspect.json > evidence/load-receipt.json
           docker image save --platform linux/amd64 --output reexport.tar "$CANDIDATE"
+          python3 - <<'REEXPORT052'
+          import tarfile
+          from pathlib import Path
+          with tarfile.open('reexport.tar','r:') as t:
+              for n in ('index.json','manifest.json'):
+                  m=t.getmember(n)
+                  assert m.isfile() and m.size < 8*1024*1024
+                  Path('evidence/reexport-'+n).write_bytes(t.extractfile(m).read())
+          REEXPORT052
           python3 reconstruct052.py verify plan.json reexport.tar --export > evidence/reexport-receipt.json
 
       - name: Test recovered image in isolated synthetic runtime
@@ -576,8 +591,7 @@ jobs:
           p=Path('evidence')
           r={n:(p/(n+'-receipt.json')).is_file() for n in ('reconstruction','independent-archive','load','reexport','runtime')}
           r.update(release='HOLD',authorization='DENY')
-          (p/'status.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'
-          ')
+          (p/'status.json').write_text(json.dumps(r,sort_keys=True,indent=2)+chr(10))
           PY052
           cd evidence
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
