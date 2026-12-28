@@ -1,0 +1,736 @@
+name: GO-19R Resolution 016 Java trust and Guava evidence
+
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-keycloak-resolution-016.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  java-trust-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    steps:
+      - name: Inspect immutable upstream image and package identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p trust-evidence java-probe
+          printf '%s\n' "$KEYCLOAK_REF" > trust-evidence/image-ref.txt
+          docker pull --platform linux/amd64 "$KEYCLOAK_REF"
+          docker image inspect "$KEYCLOAK_REF" > trust-evidence/image-inspect.json
+          # Reuse the full-root COPY method proven by Resolution 012; no assumed RPM DB path.
+          mkdir -p rpm-helper
+          cat > rpm-helper/Dockerfile <<'EOF'
+          FROM quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51 AS upstream
+          FROM registry.access.redhat.com/ubi9/ubi@sha256:1f025f0f0fd8cd3c0e998586b100e8d56f4c89bce83a3a82d1e67d668a4e616c
+          USER 0
+          COPY --from=upstream / /target/
+          EOF
+          docker build --platform linux/amd64 --network none -t palaco-go19r-trust-rpm:018 rpm-helper > trust-evidence/helper-build.txt 2>&1
+          docker run --rm --network none --platform linux/amd64 --entrypoint /bin/bash palaco-go19r-trust-rpm:018 -c 'set -euo pipefail; rpm --root /target -q --qf "%{NAME}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}|%{ARCH}\n" ca-certificates java-21-openjdk-headless' > trust-evidence/packages.txt
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$KEYCLOAK_REF" -c 'set -euo pipefail; command -v java; java -version; readlink -f "$(command -v java)"' >> trust-evidence/packages.txt 2>&1
+          grep -Fx 'ca-certificates|0|2026.2.92_v9.0.319|90.3.el9_8|noarch' trust-evidence/packages.txt
+      - name: Compile trusted local Java trust-manager inventory probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > java-probe/TrustInventory.java <<'EOF'
+          import java.nio.file.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+          import javax.net.ssl.*;
+          public final class TrustInventory {
+            static String hex(byte[] b) {
+              StringBuilder s = new StringBuilder();
+              for (byte v : b) s.append(String.format(Locale.ROOT, "%02x", v & 255));
+              return s.toString();
+            }
+            public static void main(String[] args) throws Exception {
+              String home = System.getProperty("java.home");
+              Path cacerts = Paths.get(home, "lib", "security", "cacerts");
+              Path real = cacerts.toRealPath();
+              System.out.println("JAVA_HOME=" + home);
+              System.out.println("TRUSTSTORE_REALPATH=" + real);
+              System.out.println("TRUSTSTORE_SHA256=" + hex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(real))));
+              System.out.println("EXPLICIT_TRUSTSTORE=" + System.getProperty("javax.net.ssl.trustStore", "UNSET"));
+              System.out.println("JSSECACERTS_EXISTS=" + Files.exists(Paths.get(home, "lib", "security", "jssecacerts")));
+              TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+              factory.init((KeyStore)null);
+              TreeSet<String> rows = new TreeSet<>();
+              int managers = 0;
+              for (TrustManager tm : factory.getTrustManagers()) {
+                if (!(tm instanceof X509TrustManager)) continue;
+                managers++;
+                for (X509Certificate cert : ((X509TrustManager)tm).getAcceptedIssuers()) {
+                  String name = cert.getSubjectX500Principal().getName();
+                  rows.add(hex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())) + "\t" + name);
+                }
+              }
+              if (managers != 1 || rows.isEmpty()) throw new IllegalStateException("missing or ambiguous X509 trust managers");
+              System.out.println("ISSUER_COUNT=" + rows.size());
+              for (String row : rows) System.out.println("ISSUER\t" + row);
+            }
+          }
+          EOF
+          javac --release 11 -d java-probe java-probe/TrustInventory.java
+          sha256sum java-probe/TrustInventory.java java-probe/TrustInventory.class > trust-evidence/probe-sha256.txt
+          cp java-probe/TrustInventory.java trust-evidence/
+      - name: Inventory effective default JVM trust without network or Keycloak startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/java-probe:/probe:ro" --entrypoint java "$KEYCLOAK_REF" -cp /probe TrustInventory > trust-evidence/trust-inventory.txt
+          python3 - <<'PY'
+          import json, re, hashlib
+          from pathlib import Path
+          p = Path("trust-evidence")
+          raw = (p / "trust-inventory.txt").read_bytes()
+          rows = raw.decode().splitlines()
+          issuers = [r.split("\t", 2) for r in rows if r.startswith("ISSUER\t")]
+          assert issuers and all(len(r) == 3 and re.fullmatch(r"[a-f0-9]{64}", r[1]) for r in issuers)
+          assert len({r[1] for r in issuers}) == len(issuers)
+          assert [r for r in rows if r.startswith("ISSUER_COUNT=")] == ["ISSUER_COUNT=" + str(len(issuers))]
+          assert "EXPLICIT_TRUSTSTORE=UNSET" in rows
+          assert "JSSECACERTS_EXISTS=false" in rows
+          candidates = [r[2] for r in issuers if any(t in r[2].casefold() for t in ("aaa certificate services", "emsign ecc root ca - g3", "emudhra"))]
+          summary = {"image": (p / "image-ref.txt").read_text().strip(), "inventory_sha256": hashlib.sha256(raw).hexdigest(), "issuer_count": len(issuers), "subject_name_matches": candidates, "advisory": "RHSA-2026:88459", "scope": "UPSTREAM_DEFAULT_JVM_ONLY", "cve_disposition": "UNRESOLVED", "release": "HOLD", "authorization": "DENY"}
+          (p / "trust-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          PY
+      - name: Remove exact listed root from disposable truststore copy and test effective issuers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p root-probe root-output
+          chmod 0777 root-output
+          cat > root-probe/RootCopyProbe.java <<'EOF'
+          import java.nio.file.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+          import javax.net.ssl.*;
+          public final class RootCopyProbe {
+            static String fingerprint(java.security.cert.Certificate c) throws Exception {
+              return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(c.getEncoded()));
+            }
+            static Set<String> issuers(KeyStore store) throws Exception {
+              TrustManagerFactory f=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+              f.init(store);
+              Set<String> s=new TreeSet<>();
+              int managers=0;
+              for (TrustManager tm:f.getTrustManagers()) if(tm instanceof X509TrustManager) {
+                managers++;
+                for(X509Certificate c:((X509TrustManager)tm).getAcceptedIssuers()) s.add(fingerprint(c));
+              }
+              if(managers!=1 || s.isEmpty()) throw new IllegalStateException("invalid trust manager inventory");
+              return s;
+            }
+            public static void main(String[] args) throws Exception {
+              Path original=Paths.get(System.getProperty("java.home"),"lib","security","cacerts").toRealPath();
+              Path output=Paths.get("/out/cacerts");
+              String target="40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367";
+              Set<String> forbidden=Set.of(target,"1aa0c2709e831bd6e3b5129a00ba41f7eeef020872f1e6504bf0f6c3f24f3af3","86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b","d7a7a0fb5d7e2731d771e9484ebcdef71d5f0c3e0a2948782bc83ee0ea699ef4");
+              Set<String> before=issuers(null);
+              char[] password="changeit".toCharArray();
+              KeyStore store=KeyStore.getInstance(original.toFile(),password);
+              if(!before.equals(issuers(store)) || before.size()!=118 || !before.contains(target)) throw new IllegalStateException("baseline mismatch");
+              Set<String> present=new HashSet<>(before); present.retainAll(forbidden);
+              if(!present.equals(Set.of(target))) throw new IllegalStateException("unexpected affected root set");
+              List<String> aliases=new ArrayList<>();
+              for(String alias:Collections.list(store.aliases())) {
+                if(!store.isCertificateEntry(alias)) throw new IllegalStateException("unexpected non-certificate entry");
+                if(fingerprint(store.getCertificate(alias)).equals(target)) aliases.add(alias);
+              }
+              if(aliases.size()!=1) throw new IllegalStateException("expected exactly one target alias");
+              for(String alias:aliases) store.deleteEntry(alias);
+              try(var out=Files.newOutputStream(output,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {store.store(out,password);}
+              KeyStore copy=KeyStore.getInstance(output.toFile(),password);
+              Set<String> after=issuers(copy);
+              Set<String> expected=new TreeSet<>(before); expected.remove(target);
+              if(!after.equals(expected) || !Collections.disjoint(after,forbidden)) throw new IllegalStateException("unexpected trust delta");
+              System.setProperty("javax.net.ssl.trustStore",output.toString());
+              System.setProperty("javax.net.ssl.trustStorePassword","changeit");
+              if(!issuers(null).equals(after)) throw new IllegalStateException("explicit JSSE store mismatch");
+              for(String fp:before) System.out.println("BEFORE\t"+fp);
+              for(String fp:after) System.out.println("AFTER\t"+fp);
+              System.out.println("ROOT_COPY_PROBE=PASS");
+            }
+          }
+          EOF
+          # HexFormat requires Java 17; execute with the immutable Java 21 image.
+          javac --release 17 -d root-probe root-probe/RootCopyProbe.java
+          chmod -R a+rX root-probe
+          docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/root-probe:/probe:ro" -v "$PWD/root-output:/out:rw" --entrypoint java "$KEYCLOAK_REF" -cp /probe RootCopyProbe > trust-evidence/root-copy-probe.txt
+          sha256sum root-output/cacerts > trust-evidence/root-copy-sha256.txt
+          cp root-probe/RootCopyProbe.java trust-evidence/
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("trust-evidence")
+          raw=(p/"root-copy-probe.txt").read_bytes()
+          rows=raw.decode().splitlines()
+          before=[s.split("\t")[1] for s in rows if s.startswith("BEFORE\t")]
+          after=[s.split("\t")[1] for s in rows if s.startswith("AFTER\t")]
+          baseline=[s.split("\t",2)[1] for s in (p/"trust-inventory.txt").read_text().splitlines() if s.startswith("ISSUER\t")]
+          target="40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367"
+          assert len(before)==len(set(before))==118 and len(after)==len(set(after))==117
+          assert set(before)==set(baseline) and set(after)==set(before)-{target}
+          assert rows.count("ROOT_COPY_PROBE=PASS")==1
+          (p/"root-copy-summary.json").write_text(json.dumps({"before":118,"after":117,"removed_sha256":target,"probe_sha256":hashlib.sha256(raw).hexdigest(),"scope":"DISPOSABLE_EXPLICIT_JVM_STORE_ONLY","upstream_modified":False,"cve_disposition":"UNRESOLVED","release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
+      - name: Preserve trust evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-java-trust-resolution-016
+          path: trust-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  guava-acquisition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      KEYCLOAK_REF: quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+    steps:
+      - name: Acquire JRE candidate from two Maven Central endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p guava-evidence guava-private
+          path=com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre
+          for host in repo.maven.apache.org repo1.maven.org; do
+            name="guava-private/$host.jar"
+            status="$(curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize 10000000 --output "$name" --write-out '%{http_code}' "https://$host/maven2/$path.jar")"
+            test "$status" = 200
+          done
+          cmp guava-private/repo.maven.apache.org.jar guava-private/repo1.maven.org.jar
+          for ext in pom jar.asc; do
+            status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 1000000 --output "guava-evidence/upstream.$ext" --write-out '%{http_code}' "https://repo.maven.apache.org/maven2/$path.$ext")"
+            test "$status" = 200
+          done
+          sha256sum guava-private/*.jar guava-evidence/upstream.* > guava-evidence/acquisition-sha256.txt
+      - name: Verify pinned Guava bytes and detached signature against corroborated key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' | sha256sum --check --strict
+          b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c  guava-private/repo.maven.apache.org.jar
+          a8fae73e59a3921fbf242b8d6aa6d4e46c42927ea625db5065038c25189fb130  guava-evidence/upstream.jar.asc
+          5d1501a97230f90df54ea33164831a61c6714a8b2a4c6a04e90bb729581bbabc  guava-evidence/upstream.pom
+          EOF
+          # Fingerprint corroborated by Google AndroidX dependency verification metadata
+          # at e40b1c92b7caf8f4a090cc5ce3a29c273beb4bb4, scoped to com.google.guava.
+          fpr=BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE
+          printf '%s\n' "$fpr" > guava-evidence/expected-signer.txt
+          status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 1000000 --output guava-evidence/signer.asc --write-out '%{http_code}' "https://keys.openpgp.org/vks/v1/by-fingerprint/$fpr")"
+          test "$status" = 200
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          gpg --batch --with-colons --show-keys --fingerprint guava-evidence/signer.asc > guava-evidence/signer-fingerprint.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split(":") for r in Path("guava-evidence/signer-fingerprint.txt").read_text().splitlines()]
+          pubs = [i for i,r in enumerate(rows) if r[0] == "pub"]
+          assert len(pubs) == 1
+          i = pubs[0]
+          assert rows[i+1][0] == "fpr" and rows[i+1][9] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          PY
+          # Keep the first key response as evidence. Fetch the complete certificate
+          # from a second keyserver; match the already-pinned primary fingerprint.
+          # Do not use gpgv: it does not check key expiry or revocation.
+          url="https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$fpr"
+          printf '%s\n' "$url" > guava-evidence/full-signer-source.txt
+          status="$(curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 1000000 --output guava-evidence/full-signer.asc --write-out '%{http_code}' "$url")"
+          test "$status" = 200
+          gpg --batch --with-colons --show-keys --fingerprint guava-evidence/full-signer.asc > guava-evidence/full-signer-fingerprint.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split(":") for r in Path("guava-evidence/full-signer-fingerprint.txt").read_text().splitlines()]
+          pubs = [i for i,r in enumerate(rows) if r[0] == "pub"]
+          assert len(pubs) == 1
+          i = pubs[0]
+          assert rows[i+1][0] == "fpr" and rows[i+1][9] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          assert any(r[0] == "uid" and r[1] not in {"r", "e", "d", "i"} for r in rows)
+          PY
+          gpg --batch --import guava-evidence/full-signer.asc > guava-evidence/key-import.txt 2>&1
+          gpg --batch --with-colons --list-keys "$fpr" > guava-evidence/imported-signer.txt
+          gpg --batch --no-auto-key-retrieve --status-fd 1 --verify guava-evidence/upstream.jar.asc guava-private/repo.maven.apache.org.jar > guava-evidence/signature-status.txt 2>guava-evidence/signature-log.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          rows = [r.split() for r in Path("guava-evidence/signature-status.txt").read_text().splitlines() if r.startswith("[GNUPG:] ")]
+          valid = [r for r in rows if r[1] == "VALIDSIG"]
+          assert len(valid) == 1 and len(valid[0]) >= 11 and valid[0][2] == "BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE"
+          assert valid[0][9] in {"8", "9", "10"}
+          assert sum(r[1] == "GOODSIG" for r in rows) == 1
+          assert not any(r[1] in {"BADSIG","ERRSIG","EXPSIG","EXPKEYSIG","REVKEYSIG","KEYEXPIRED","SIGEXPIRED","NO_PUBKEY"} for r in rows)
+          PY
+          printf '%s\n' 'PINNED_SIGNER_SIGNATURE=PASS' > guava-evidence/signature-result.txt
+      - name: Read original JRE library from pinned image without running it
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$KEYCLOAK_REF"
+          cid="$(docker create --platform linux/amd64 "$KEYCLOAK_REF")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar" guava-private/original.jar
+          docker cp "$cid:/opt/keycloak/lib/lib/main" guava-private/original-libs
+          find guava-private/original-libs -maxdepth 1 -name '*failureaccess*.jar' -printf '%f\n' > guava-evidence/original-failureaccess.txt
+          sha256sum guava-private/original.jar > guava-evidence/original-sha256.txt
+      - name: Compare JAR identities and class inventories without executing candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          def inspect(path, version):
+              with zipfile.ZipFile(path) as z:
+                  names = z.namelist()
+                  assert len(names) == len(set(names)) and len(names) < 20000
+                  assert sum(i.file_size for i in z.infolist()) < 100_000_000
+                  assert all(not n.startswith("/") and ".." not in n.split("/") and "\\" not in n for n in names)
+                  props = z.read("META-INF/maven/com.google.guava/guava/pom.properties").decode()
+                  assert "version=" + version in props.splitlines()
+                  assert "groupId=com.google.guava" in props.splitlines()
+                  assert "artifactId=guava" in props.splitlines()
+                  classes = {n for n in names if n.endswith(".class")}
+                  assert classes
+                  return hashlib.sha256(path.read_bytes()).hexdigest(), classes
+          old, old_classes = inspect(Path("guava-private/original.jar"), "33.6.0-jre")
+          new, new_classes = inspect(Path("guava-private/repo.maven.apache.org.jar"), "33.7.2-jre")
+          summary = {"coordinate": "com.google.guava:guava:33.7.2-jre", "upstream_image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51", "original_sha256": old, "candidate_sha256": new, "original_class_count": len(old_classes), "candidate_class_count": len(new_classes), "removed_class_paths": sorted(old_classes-new_classes), "added_class_paths": sorted(new_classes-old_classes), "maven_endpoint_bytes_equal": True, "publisher_signature_verified": Path("guava-evidence/signature-result.txt").read_text() == "PINNED_SIGNER_SIGNATURE=PASS\n", "installed": False, "binary_compatibility_verified": False, "release": "HOLD", "authorization": "DENY"}
+          Path("guava-evidence/summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          PY
+      - name: Compare original and verified Guava JVM API surfaces without loading classes
+        shell: bash
+        run: |
+          set -euo pipefail
+          javap -version > guava-evidence/javap-version.txt
+          python3 - <<'PY'
+          import hashlib, json, re, subprocess, zipfile
+          from pathlib import Path
+          p = Path("guava-evidence")
+          jars = [Path("guava-private/original.jar"), Path("guava-private/repo.maven.apache.org.jar")]
+          pins = ["dc573e1fca4fd5454f4a5fd3d7da2df03002876a4175bafc14a95980dd7713b3", "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c"]
+          for jar, pin in zip(jars, pins):
+              if hashlib.sha256(jar.read_bytes()).hexdigest() != pin:
+                  raise SystemExit("jar digest mismatch")
+          if (p / "signature-result.txt").read_text().strip() != "PINNED_SIGNER_SIGNATURE=PASS":
+              raise SystemExit("signature prerequisite missing")
+          def class_names(jar):
+              with zipfile.ZipFile(jar) as z:
+                  return sorted(n[:-6].replace("/", ".") for n in z.namelist()
+                                if n.startswith("com/google/common/") and n.endswith(".class"))
+          def api(jar):
+              names = class_names(jar)
+              if not names or len(names) != len(set(names)):
+                  raise SystemExit("invalid class inventory")
+              result = {}
+              for i in range(0, len(names), 80):
+                  batch = names[i:i+80]
+                  proc = subprocess.run(["javap", "--multi-release", "21", "-protected", "-s", "-classpath", str(jar), *batch], capture_output=True, text=True, check=True, timeout=90)
+                  if proc.stderr.strip():
+                      raise SystemExit("javap diagnostic: " + proc.stderr[:1000])
+                  blocks = re.split(r"(?m)^Compiled from .*\n", proc.stdout)
+                  # javap outputs a declaration for each requested class; parse by order,
+                  # including classes without a SourceFile attribute.
+                  blocks = re.findall(r"(?m)^([^\n{}]+\{)\n(.*?)^\}\s*$", proc.stdout, re.S)
+                  if len(blocks) != len(batch):
+                      raise SystemExit("incomplete javap output")
+                  for name, (decl, body) in zip(batch, blocks):
+                      if not re.search(r"(?<![\w$])" + re.escape(name) + r"(?=[\s<{])", decl):
+                          raise SystemExit("class output identity mismatch: " + name)
+                      members = []
+                      pending = None
+                      for line in body.splitlines():
+                          line = line.strip()
+                          if not line:
+                              continue
+                          if line.startswith("descriptor:"):
+                              if pending is None:
+                                  raise SystemExit("unpaired descriptor")
+                              members.append([pending, line.split(":",1)[1].strip()])
+                              pending = None
+                          elif line.startswith(("public ", "protected ")):
+                              if pending is not None:
+                                  raise SystemExit("missing descriptor")
+                              pending = line
+                          else:
+                              raise SystemExit("unexpected javap member: " + line)
+                      if pending is not None:
+                          raise SystemExit("missing final descriptor")
+                      result[name] = {"declaration": decl.strip(), "members": sorted(members)}
+              if set(result) != set(names):
+                  raise SystemExit("incomplete API inventory")
+              return result
+          old, new = map(api, jars)
+          # Strict declaration comparison intentionally over-reports some source-only
+          # differences; absence of a local declaration is not proof of linkage failure.
+          visible = {n:v for n,v in old.items() if v["declaration"].startswith(("public ", "protected "))}
+          removed = sorted(set(visible)-set(new))
+          changed = sorted(n for n,v in visible.items() if n in new and v["declaration"] != new[n]["declaration"])
+          missing = {n:[m for m in v["members"] if m not in new[n]["members"]] for n,v in visible.items() if n in new}
+          missing = {n:m for n,m in missing.items() if m}
+          for filename,data in [("original-api.json",old),("candidate-api.json",new)]:
+              (p / filename).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+          summary = {"original_sha256": pins[0], "candidate_sha256": pins[1], "original_classes_examined":len(old), "candidate_classes_examined":len(new), "original_visible_classes":len(visible), "removed_visible_classes":removed, "changed_declarations":changed, "missing_or_changed_visible_members":missing, "scope":"CONSERVATIVE_STATIC_API_ONLY", "binary_compatibility_verified":False, "candidate_executed":False, "installed":False, "release":"HOLD", "authorization":"DENY"}
+          (p / "api-comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("static review findings:", len(removed), len(changed), len(missing))
+          PY
+      - name: Probe public JVM member resolution with unchanged dependency classpath
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p linkage-probe linkage-libs
+          python3 - <<'PY'
+          import json,re,hashlib,shutil
+          from pathlib import Path
+          p=Path("guava-evidence")
+          d=json.loads((p/"api-comparison.json").read_text())
+          requests=[]
+          for owner, members in sorted(d["missing_or_changed_visible_members"].items()):
+              for declaration, descriptor in members:
+                  assert declaration.startswith("public ") and "(" in declaration and descriptor.startswith("(")
+                  name=declaration.split("(",1)[0].split()[-1]
+                  kind="CONSTRUCTOR" if name==owner else ("STATIC" if "static" in declaration.split("(",1)[0].split() else "VIRTUAL")
+                  if kind=="CONSTRUCTOR": name="<init>"
+                  assert re.fullmatch(r"[A-Za-z0-9_.$]+|<init>",name)
+                  requests.append((owner,kind,name,descriptor))
+          assert len(requests)==len(set(requests))==168
+          (p/"linkage-requests.tsv").write_text("".join("\t".join(r)+"\n" for r in requests))
+          jars=sorted(Path("guava-private/original-libs").glob("*.jar"))
+          old=[j for j in jars if j.name=="com.google.guava.guava-33.6.0-jre.jar"]
+          assert len(old)==1 and hashlib.sha256(old[0].read_bytes()).hexdigest()==d["original_sha256"]
+          assert not any("com.google.guava.guava-" in j.name for j in jars if j not in old)
+          for j in jars:
+              if j not in old: shutil.copyfile(j,Path("linkage-libs")/j.name)
+          shutil.copyfile("guava-private/original.jar","linkage-probe/original.jar")
+          shutil.copyfile("guava-private/repo.maven.apache.org.jar","linkage-probe/candidate.jar")
+          assert hashlib.sha256(Path("linkage-probe/candidate.jar").read_bytes()).hexdigest()==d["candidate_sha256"]
+          shutil.copyfile(p/"linkage-requests.tsv","linkage-probe/requests.tsv")
+          PY
+          cat > linkage-probe/LinkageProbe.java <<'EOF'
+          import java.lang.invoke.*;
+          import java.net.*;
+          import java.nio.file.*;
+          import java.util.*;
+          public final class LinkageProbe {
+            public static void main(String[] args) throws Exception {
+              List<URL> urls=new ArrayList<>();
+              urls.add(Path.of(args[0]).toUri().toURL());
+              try(var paths=Files.list(Path.of("/libs"))) {
+                for(Path p:paths.sorted().toList()) urls.add(p.toUri().toURL());
+              }
+              try(URLClassLoader loader=new URLClassLoader(urls.toArray(URL[]::new),ClassLoader.getPlatformClassLoader())) {
+                int i=0;
+                for(String row:Files.readAllLines(Path.of("/probe/requests.tsv"))) {
+                  String[] a=row.split("\t",-1);
+                  if(a.length!=4) throw new IllegalArgumentException("bad request");
+                  String status;
+                  try {
+                    Class<?> owner=Class.forName(a[0],false,loader);
+                    if(owner.getClassLoader()!=loader || !owner.getProtectionDomain().getCodeSource().getLocation().equals(urls.get(0))) throw new IllegalStateException("owner not from exact selected JAR");
+                    MethodType type=MethodType.fromMethodDescriptorString(a[3],loader);
+                    MethodHandles.Lookup lookup=MethodHandles.publicLookup();
+                    switch(a[1]) {
+                      case "CONSTRUCTOR": lookup.findConstructor(owner,type); break;
+                      case "STATIC": lookup.findStatic(owner,a[2],type); break;
+                      case "VIRTUAL": lookup.findVirtual(owner,a[2],type); break;
+                      default: throw new IllegalArgumentException("bad kind");
+                    }
+                    status="RESOLVED";
+                  } catch(NoSuchMethodException e) {status="NO_SUCH_METHOD";}
+                    catch(IllegalAccessException e) {status="ACCESS_DENIED";}
+                    catch(ClassNotFoundException e) {status="CLASS_NOT_FOUND";}
+                    catch(LinkageError e) {status="LINKAGE_ERROR:"+e.getClass().getSimpleName();}
+                  System.out.println((i++)+"\t"+status);
+                }
+              }
+            }
+          }
+          EOF
+          javac --release 17 -d linkage-probe linkage-probe/LinkageProbe.java
+          chmod -R a+rX linkage-probe linkage-libs
+          for variant in original candidate; do
+            docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/linkage-probe:/probe:ro" -v "$PWD/linkage-libs:/libs:ro" --entrypoint java "$KEYCLOAK_REF" -cp /probe LinkageProbe "/probe/$variant.jar" > "guava-evidence/linkage-$variant.tsv"
+          done
+          cp linkage-probe/LinkageProbe.java guava-evidence/
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("guava-evidence")
+          req=(p/"linkage-requests.tsv").read_text().splitlines()
+          def read(v):
+              rows=[r.split("\t") for r in (p/f"linkage-{v}.tsv").read_text().splitlines()]
+              assert len(rows)==len(req) and all(len(r)==2 and r[0]==str(i) for i,r in enumerate(rows))
+              return [r[1] for r in rows]
+          a,b=read("original"),read("candidate")
+          regressions=[{"request":r,"original":x,"candidate":y} for r,x,y in zip(req,a,b) if x=="RESOLVED" and y!="RESOLVED"]
+          unresolved=[{"request":r,"original":x,"candidate":y} for r,x,y in zip(req,a,b) if x!="RESOLVED"]
+          (p/"linkage-summary.json").write_text(json.dumps({"requests":len(req),"original_resolved":a.count("RESOLVED"),"candidate_resolved":b.count("RESOLVED"),"candidate_regressions":regressions,"baseline_unresolved":unresolved,"scope":"PUBLIC_METHOD_HANDLE_LOOKUP_ONLY","methods_invoked":False,"binary_compatibility_verified":False,"installed":False,"release":"HOLD","authorization":"DENY"},indent=2)+"\n")
+          PY
+      - name: Inventory actual Keycloak constructor references without executing candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid="$(docker create --platform linux/amd64 "$KEYCLOAK_REF")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          mkdir -p consumer-private
+          docker cp "$cid:/opt/keycloak" consumer-private/keycloak
+          docker export "$cid" --output consumer-private/upstream-root.tar
+          python3 - <<'PY'
+          import hashlib, json, struct, zipfile, re
+          from pathlib import Path
+          p=Path("guava-evidence")
+          summary=json.loads((p/"linkage-summary.json").read_text())
+          targets=set()
+          for row in summary["candidate_regressions"]:
+              owner,kind,name,desc=row["request"].split("\t")
+              assert kind=="CONSTRUCTOR" and name=="<init>" and row["original"]=="RESOLVED" and row["candidate"]=="ACCESS_DENIED"
+              targets.add((owner.replace(".","/"),name,desc))
+          assert len(targets)==12 and not summary["baseline_unresolved"]
+          # Decode only constant-pool structure, never load or invoke any class.
+          def parse(raw):
+              if len(raw)<10 or raw[:4]!=b"\xca\xfe\xba\xbe": raise ValueError("invalid class header")
+              pos=8
+              def take(n):
+                  nonlocal pos
+                  if pos+n>len(raw): raise ValueError("truncated class")
+                  v=raw[pos:pos+n]; pos+=n; return v
+              def u2(): return int.from_bytes(take(2),"big")
+              count=u2()
+              cp=[None]*count; i=1
+              while i<count:
+                  tag=take(1)[0]
+                  if tag==1: value=take(u2())
+                  elif tag in (3,4): value=take(4)
+                  elif tag in (5,6):
+                      value=take(8)
+                      if i+1>=count: raise ValueError("invalid wide constant")
+                      cp[i]=(tag,value); i+=2; continue
+                  elif tag in (7,8,16,19,20): value=u2()
+                  elif tag in (9,10,11,12,17,18): value=(u2(),u2())
+                  elif tag==15: value=(take(1)[0],u2())
+                  else: raise ValueError("unsupported constant pool tag")
+                  cp[i]=(tag,value); i+=1
+              def get(i,tag):
+                  if not 0<i<count or cp[i] is None or cp[i][0]!=tag: raise ValueError("invalid constant pool reference")
+                  return cp[i][1]
+              def text(i):
+                  # Target identities are ASCII. Preserve other modified UTF-8 bytes
+                  # losslessly with an escape representation rather than dropping them.
+                  return get(i,1).decode("ascii","backslashreplace")
+              def cls(i): return text(get(i,7))
+              flags=u2(); owner=cls(u2()); parent=u2(); parent=cls(parent) if parent else None
+              refs=set()
+              for entry in cp:
+                  if entry is not None and entry[0] in (10,11):
+                      c,nt=entry[1]; n,d=get(nt,12)
+                      ref=(cls(c),text(n),text(d))
+                      if ref in targets: refs.add(ref)
+              return owner,parent,sorted(refs)
+          root=Path("consumer-private/keycloak")
+          assert root.is_dir()
+          jars=sorted(root.rglob("*.jar"))
+          # Compare the copied tree against an independently enumerated container export.
+          # Count physical files, not scanner package identities.
+          import tarfile
+          from pathlib import PurePosixPath
+          exported={}
+          with tarfile.open("consumer-private/upstream-root.tar","r|") as archive:
+              for item in archive:
+                  parts=PurePosixPath(item.name).parts
+                  if parts[:2]!=("opt","keycloak") or len(parts)<3: continue
+                  rel=PurePosixPath(*parts[2:]).as_posix()
+                  if ".." in parts or rel.startswith("/"): raise ValueError("unsafe export path")
+                  if not rel.endswith((".jar",".class")): continue
+                  if not item.isfile(): raise ValueError("nonregular Java archive/class: "+rel)
+                  if rel in exported: raise ValueError("duplicate export path: "+rel)
+                  limit=500_000_000 if rel.endswith(".jar") else 20_000_000
+                  if item.size<1 or item.size>limit: raise ValueError("invalid export entry size: "+rel)
+                  h=hashlib.sha256()
+                  with archive.extractfile(item) as source:
+                      for chunk in iter(lambda:source.read(1024*1024),b""): h.update(chunk)
+                  exported[rel]={"size":item.size,"sha256":h.hexdigest()}
+          copied={}
+          for item in sorted([*jars,*root.rglob("*.class")]):
+              rel=item.relative_to(root).as_posix()
+              if item.is_symlink() or not item.is_file(): raise ValueError("nonregular copied entry: "+rel)
+              if rel in copied: raise ValueError("duplicate copied path: "+rel)
+              h=hashlib.sha256()
+              with item.open("rb") as source:
+                  for chunk in iter(lambda:source.read(1024*1024),b""): h.update(chunk)
+              copied[rel]={"size":item.stat().st_size,"sha256":h.hexdigest()}
+          missing=sorted(set(exported)-set(copied))
+          extra=sorted(set(copied)-set(exported))
+          changed=sorted(k for k in set(exported)&set(copied) if exported[k]!=copied[k])
+          report={"scope":"OPT_KEYCLOAK_REGULAR_JAR_AND_CLASS_FILES","export_entries":len(exported),"copy_entries":len(copied),"missing":missing,"extra":extra,"changed":changed,"export_inventory":exported,"copy_inventory":copied}
+          (p/"consumer-filesystem-reconciliation.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          if not jars or missing or extra or changed: raise ValueError("incomplete or inconsistent Java inventory")
+          if not any(j.name.startswith("org.keycloak.") for j in jars): raise ValueError("missing Keycloak library identity")
+          print("reconciled physical jars:",len(jars),"loose classes:",len(copied)-len(jars))
+          originals=[j for j in jars if j.name=="com.google.guava.guava-33.6.0-jre.jar"]
+          assert len(originals)==1
+          assert hashlib.sha256(originals[0].read_bytes()).hexdigest()==json.loads((p/"api-comparison.json").read_text())["original_sha256"]
+          inventory=[]; hits=[]; total=0; nested=[]
+          for jar in jars:
+              path=jar.relative_to(root).as_posix()
+              if jar in originals: continue
+              if jar.is_symlink() or jar.stat().st_size>500_000_000: raise ValueError("unsupported jar path/size")
+              digest=hashlib.sha256(jar.read_bytes()).hexdigest()
+              with zipfile.ZipFile(jar) as z:
+                  entries=z.infolist()
+                  if len(entries)>200_000 or len({e.filename for e in entries})!=len(entries): raise ValueError("ambiguous jar entries")
+                  if sum(e.file_size for e in entries)>1_000_000_000: raise ValueError("jar expansion exceeds limit")
+                  n=0
+                  for e in entries:
+                      if e.filename.endswith(".jar"): nested.append(path+"!"+e.filename)
+                      if not e.filename.endswith(".class"): continue
+                      if e.file_size>20_000_000: raise ValueError("oversized class")
+                      owner,parent,refs=parse(z.read(e))
+                      n+=1
+                      for ref in refs:
+                          hits.append({"jar":path,"entry":e.filename,"consumer":owner,"direct_superclass":parent,"target":list(ref)})
+                  total+=n
+              inventory.append({"jar":path,"sha256":digest,"classes":n})
+          assert total>0
+          # Include unpacked .class files as a distinct source; exclude symlinks.
+          loose=[]
+          for entry in sorted(root.rglob("*.class")):
+              if entry.is_symlink() or entry.stat().st_size>20_000_000: raise ValueError("unsupported loose class")
+              raw=entry.read_bytes()
+              owner,parent,refs=parse(raw)
+              name=entry.relative_to(root).as_posix()
+              loose.append({"entry":name,"sha256":hashlib.sha256(raw).hexdigest()})
+              for ref in refs: hits.append({"jar":None,"entry":name,"consumer":owner,"direct_superclass":parent,"target":list(ref)})
+          out={"scope":"CONSTANT_POOL_REFERENCES_IN_UPSTREAM_OPT_KEYCLOAK","image": "quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51","targets":[list(t) for t in sorted(targets)],"jars_examined":len(inventory),"classes_examined":total+len(loose),"jar_inventory":inventory,"loose_class_inventory":loose,"nested_jars_not_examined":nested,"references":hits,"candidate_installed":False,"binary_compatibility_verified":False,"release":"HOLD","authorization":"DENY"}
+          (p/"consumer-constructor-audit.json").write_text(json.dumps(out,indent=2)+"\n")
+          print("constant pool references:",len(hits),"classes:",total+len(loose),"unexamined nested jars:",len(nested))
+          PY
+      - name: Build isolated Guava runtime experiment only after consumer coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("guava-evidence")
+          d=json.loads((p/"consumer-constructor-audit.json").read_text())
+          f=json.loads((p/"consumer-filesystem-reconciliation.json").read_text())
+          assert d["jars_examined"]==482 and d["classes_examined"]==89871 and len(d["targets"])==12
+          assert not d["references"] and not d["nested_jars_not_examined"]
+          assert f["export_entries"]==f["copy_entries"]==483 and f["export_inventory"]==f["copy_inventory"]
+          assert not any(f[k] for k in ("missing","extra","changed"))
+          assert (p/"signature-result.txt").read_text().strip()=="PINNED_SIGNER_SIGNATURE=PASS"
+          assert hashlib.sha256(Path("guava-private/repo.maven.apache.org.jar").read_bytes()).hexdigest()=="b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c"
+          PY
+          mkdir -p runtime-context runtime-probe
+          cp guava-private/repo.maven.apache.org.jar runtime-context/guava.jar
+          chmod 0644 runtime-context/guava.jar
+          # Keep the original fast-jar path for this isolated linkage experiment.
+          # This filename is NOT an assertion of the replacement artifact version.
+          cat > runtime-context/Dockerfile <<'EOF'
+          FROM quay.io/keycloak/keycloak@sha256:410dba713cf9941eb26caf66ab3e382d7a5600b478906f476345503432cfaa51
+          COPY --chown=1000:0 guava.jar /opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar
+          EOF
+          docker build --platform linux/amd64 --network none -t palaco-go19r-guava-runtime:025 runtime-context > guava-evidence/runtime-build.txt 2>&1
+          docker image inspect "$KEYCLOAK_REF" > guava-evidence/runtime-baseline-inspect.json
+          docker image inspect palaco-go19r-guava-runtime:025 > guava-evidence/runtime-candidate-inspect.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("guava-evidence")
+          a,b=[json.loads((p/f"runtime-{v}-inspect.json").read_text())[0] for v in ("baseline","candidate")]
+          for k in ("User","Entrypoint","Cmd","Env","WorkingDir","ExposedPorts","Volumes","Healthcheck","StopSignal"):
+              assert a["Config"].get(k)==b["Config"].get(k),k
+          assert a["Config"]["User"]=="1000" and a["Id"]!=b["Id"]
+          assert a["RootFS"]["Layers"]==b["RootFS"]["Layers"][:-1]
+          PY
+      - name: Compare isolated Keycloak startup and local OIDC discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > runtime-probe/DiscoveryProbe.java <<'EOF'
+          import java.net.URI;
+          import java.net.http.*;
+          import java.time.Duration;
+          public final class DiscoveryProbe {
+            public static void main(String[] args) throws Exception {
+              HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER).build();
+              var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:8080/realms/master/.well-known/openid-configuration")).timeout(Duration.ofSeconds(3)).GET().build();
+              var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+              if(response.statusCode()!=200 || response.body().length()>100000) throw new IllegalStateException("discovery status or size");
+              System.out.print(response.body());
+            }
+          }
+          EOF
+          javac --release 17 -d runtime-probe runtime-probe/DiscoveryProbe.java
+          chmod -R a+rX runtime-probe
+          cp runtime-probe/DiscoveryProbe.java guava-evidence/
+          cleanup() { docker rm -f palaco-runtime-baseline-025 palaco-runtime-candidate-025 >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for variant in baseline candidate; do
+            name="palaco-runtime-$variant-025"
+            image="$KEYCLOAK_REF"
+            pin=dc573e1fca4fd5454f4a5fd3d7da2df03002876a4175bafc14a95980dd7713b3
+            if test "$variant" = candidate; then
+              image=palaco-go19r-guava-runtime:025
+              pin=b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c
+            fi
+            docker create --name "$name" --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --memory 2g --cpus 2 -e 'JAVA_OPTS_APPEND=-Xlog:class+load=info' -v "$PWD/runtime-probe:/probe:ro" "$image" start-dev --http-host=127.0.0.1 --http-port=8080
+            docker cp "$name:/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar" "runtime-context/$variant.before.jar"
+            echo "$pin  runtime-context/$variant.before.jar" | sha256sum --check --strict
+            docker start "$name"
+            ok=0
+            for attempt in $(seq 1 45); do
+              if ! test "$(docker inspect --format '{{.State.Running}}' "$name")" = true; then break; fi
+              if docker exec "$name" java -cp /probe DiscoveryProbe > "guava-evidence/runtime-$variant-discovery.json" 2>runtime-context/probe-error.txt; then ok=1; break; fi
+              sleep 4
+            done
+            docker logs "$name" > "runtime-context/$variant.log" 2>&1
+            grep -E 'com\.google\.common\..*source:' "runtime-context/$variant.log" > "guava-evidence/runtime-$variant-guava-loads.txt" || true
+            grep -E 'ERROR|Exception|LinkageError|NoSuchMethodError|IllegalAccessError' "runtime-context/$variant.log" | tail -100 > "guava-evidence/runtime-$variant-diagnostics.txt" || true
+            docker inspect "$name" > "guava-evidence/runtime-$variant-container.json"
+            test "$ok" = 1
+            test -s "guava-evidence/runtime-$variant-guava-loads.txt"
+            grep -F 'com.google.guava.guava-33.6.0-jre.jar' "guava-evidence/runtime-$variant-guava-loads.txt"
+            docker cp "$name:/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar" "runtime-context/$variant.after.jar"
+            echo "$pin  runtime-context/$variant.after.jar" | sha256sum --check --strict
+            sha256sum "runtime-context/$variant.before.jar" "runtime-context/$variant.after.jar" > "guava-evidence/runtime-$variant-jar-sha256.txt"
+            docker rm -f "$name"
+          done
+          python3 - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          p=Path("guava-evidence")
+          base="http://127.0.0.1:8080/realms/master"
+          expected={"issuer":base,"token_endpoint":base+"/protocol/openid-connect/token","jwks_uri":base+"/protocol/openid-connect/certs","authorization_endpoint":base+"/protocol/openid-connect/auth"}
+          outcomes={}
+          for v in ("baseline","candidate"):
+              raw=(p/f"runtime-{v}-discovery.json").read_bytes()
+              d=json.loads(raw)
+              assert all(d[k]==x for k,x in expected.items())
+              c=json.loads((p/f"runtime-{v}-container.json").read_text())[0]
+              assert c["HostConfig"]["NetworkMode"]=="none" and not c["HostConfig"]["PortBindings"]
+              rows=(p/f"runtime-{v}-guava-loads.txt").read_text().splitlines()
+              assert rows and all("com.google.guava.guava-33.6.0-jre.jar" in row for row in rows)
+              outcomes[v]={"discovery_sha256":hashlib.sha256(raw).hexdigest(),"guava_load_records":len(rows),"container_image_id":c["Image"]}
+          summary={"scope":"ISOLATED_GUAVA_ONLY_KEYCLOAK_STARTUP_AND_OIDC_DISCOVERY","results":outcomes,"candidate_version":"33.7.2-jre","original_path_retained_for_test":True,"glibc_integrated":False,"truststore_integrated":False,"full_binary_compatibility_verified":False,"production_ready":False,"release":"HOLD","authorization":"DENY"}
+          (p/"runtime-compatibility-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
+          PY
+      - name: Preserve acquisition evidence without redistributing JARs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-guava-resolution-016
+          path: guava-evidence/
+          if-no-files-found: error
+          retention-days: 30

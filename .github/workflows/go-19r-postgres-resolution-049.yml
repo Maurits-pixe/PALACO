@@ -1,0 +1,265 @@
+name: GO-19R Resolution 049 targeted dependency acquisition
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-postgres-resolution-049.yml]
+permissions:
+  contents: read
+jobs:
+  apk-acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - lane: pg17-a323
+            image: postgres:17.11-alpine3.23@sha256:05aa77262db9277fde6374bb2f901c9604b8a9373029e1a7993440c6aae48736
+            branch: v3.23
+            manifest: sha256:2c42c21a8909d1b656ac93348db2862b6bad38091a9b0d3d1485479465802013
+            config: sha256:63fb01dbab2f21a30c1188f6b05319df39b786a5845a5541299ed0dc3ed5bc69
+            packages: |
+              busybox 1.37.0-r34
+              busybox-binsh 1.37.0-r34
+              krb5-libs 1.22.5-r0
+              libcrypto3 3.5.10-r0
+              libssl3 3.5.10-r0
+              libxml2 2.13.9-r2
+              libxslt 1.1.43-r4
+              ssl_client 1.37.0-r34
+          - lane: pg17-a324
+            image: postgres:17.11-alpine3.24@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+            branch: v3.24
+            manifest: sha256:e4cb93687b062cd25a0e8f672d85a7708235009d70d31f8a7698d9370092a9c4
+            config: sha256:ab20e934b27ba3ff927c1b4c9ff8cf6c32f315f743efe68dd3441182a87fb085
+            packages: |
+              busybox 1.37.0-r35
+              busybox-binsh 1.37.0-r35
+              krb5-libs 1.22.5-r0
+              libcrypto3 3.5.10-r0
+              libssl3 3.5.10-r0
+              libxml2 2.13.9-r5
+              libxslt 1.1.43-r4
+              ssl_client 1.37.0-r35
+          - lane: pg18-a323
+            image: postgres:18.6-alpine3.23@sha256:1a0c23d53c1ad77468c8653fa6eed4f4105cfbef9e6f027bc1dfeb16949a8c29
+            branch: v3.23
+            manifest: sha256:dd504ba15d335bb17f83ed48a75899501be82726126a691f597fb91e1e505373
+            config: sha256:6a7f7cd6ec4a7e5364e98cfcafb0a5c07f6284ed222a0710ac730f4983da154e
+            packages: |
+              brotli-libs 1.2.1-r0
+              busybox 1.37.0-r34
+              busybox-binsh 1.37.0-r34
+              krb5-libs 1.22.5-r0
+              libcrypto3 3.5.10-r0
+              libcurl 8.23.0-r0
+              libssl3 3.5.10-r0
+              libxml2 2.13.9-r2
+              libxslt 1.1.43-r4
+              ssl_client 1.37.0-r34
+          - lane: pg18-a324
+            image: postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+            branch: v3.24
+            manifest: sha256:3b0ef735388b2cb097fc29b8bb421d86d57d0ddbe7aa1fbd6493e06d65028503
+            config: sha256:57b23a0326ee442e83b3d3fa027c5a148be0a392d7c91d1ca4e1e70131ee859a
+            packages: |
+              brotli-libs 1.2.1-r0
+              busybox 1.37.0-r35
+              busybox-binsh 1.37.0-r35
+              krb5-libs 1.22.5-r0
+              libcrypto3 3.5.10-r0
+              libcurl 8.23.0-r0
+              libssl3 3.5.10-r0
+              libxml2 2.13.9-r5
+              libxslt 1.1.43-r4
+              ssl_client 1.37.0-r35
+    env:
+      LANE: ${{ matrix.lane }}
+      IMAGE: ${{ matrix.image }}
+      BRANCH: ${{ matrix.branch }}
+      MANIFEST: ${{ matrix.manifest }}
+      CONFIG: ${{ matrix.config }}
+      PACKAGES: ${{ matrix.packages }}
+    steps:
+      - name: Acquire packages in disposable pinned-image shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf 'HOLD / DENY\n' > evidence/authorization.txt
+          printf '%s\n' "$GITHUB_SHA" > evidence/source-commit.txt
+          printf '%s\n' "$GITHUB_RUN_ID" > evidence/source-run.txt
+          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > evidence/source-attempt.txt
+          printf '%s\n' "$LANE" > evidence/lane.txt
+          mkdir -p plan
+          printf '%s' "$PACKAGES" > plan/packages.txt
+          cp plan/packages.txt evidence/package-plan.txt
+          printf '%s\n' "$IMAGE" > evidence/base-image.txt
+          docker pull --platform linux/amd64 "$IMAGE"
+          docker image inspect --platform linux/amd64 "$IMAGE" > evidence/image-inspect.json
+          python3 - <<'PY049'
+          import json,os
+          i,=json.load(open('evidence/image-inspect.json'))
+          root=os.environ['IMAGE'].split('@')[1]
+          assert (i['Os'],i['Architecture'])==('linux','amd64')
+          assert i['Id'] in (root,os.environ['MANIFEST'],os.environ['CONFIG'])
+          assert any(x in i['RepoDigests'] for x in ('postgres@'+root,'docker.io/library/postgres@'+root,'library/postgres@'+root))
+          PY049
+          cat > plan/acquire.sh <<'ACQUIRE049'
+          #!/bin/sh
+          # Runs strictly in the pinned disposable image, never starts PostgreSQL.
+          set -eu
+          mkdir -p /out/apks /out/keys /out/logs
+          apk --version > /out/apk-version.txt
+          cp /etc/apk/keys/*.pub /out/keys/
+          printf '%s\n' "https://dl-cdn.alpinelinux.org/alpine/$BRANCH/main" "https://dl-cdn.alpinelinux.org/alpine/$BRANCH/community" > /out/repositories.txt
+          apk_cmd() { apk --repositories-file /out/repositories.txt --keys-dir /etc/apk/keys "$@"; }
+          printf 'package\tfloor\tobserved\tcomparison\tstate\tfilename\n' > /out/package-results.tsv
+          if ! apk_cmd update > /out/logs/update.txt 2>&1; then
+            printf 'INDEX_FAILED\n' > /out/index-state.txt
+            exit 1
+          fi
+          printf 'INDEX_UPDATE_OK\n' > /out/index-state.txt
+          failed=0
+          while read -r pkg floor; do
+            [ -n "$pkg" ] || continue
+            work=$(mktemp -d)
+            apk_cmd policy "$pkg" > "/out/logs/$pkg-policy.txt" 2>&1 || true
+            observed=-; cmp=-; file=-; state=FETCH_FAILED
+            # Fetch exact archive only if the refreshed trusted branch index lists it.
+            # No solver, package installation, edge repository or signature bypass.
+            repo=$(awk -v v="$floor" -v branch="$BRANCH" '
+              $0 == "  " v ":" { match_version=1; next }
+              /^  [^ ]/ { match_version=0 }
+              match_version && ($0=="    https://dl-cdn.alpinelinux.org/alpine/" branch "/main" || $0=="    https://dl-cdn.alpinelinux.org/alpine/" branch "/community") { print $1 }
+            ' "/out/logs/$pkg-policy.txt")
+            case "$repo" in
+              "https://dl-cdn.alpinelinux.org/alpine/$BRANCH/main"|"https://dl-cdn.alpinelinux.org/alpine/$BRANCH/community")
+                printf '%s\n' "$repo/x86_64/$pkg-$floor.apk" > "/out/logs/$pkg-url.txt"
+                ;;
+              *) repo= ;;
+            esac
+            if [ -n "$repo" ] && wget -O "$work/$pkg-$floor.apk" "$repo/x86_64/$pkg-$floor.apk" > "/out/logs/$pkg-fetch.txt" 2>&1; then
+              set -- "$work"/*.apk
+              if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+                case "$(basename "$1")" in
+                  "$pkg"-*.apk)
+                    observed=$(basename "$1"); observed=${observed#"$pkg"-}; observed=${observed%.apk}
+                    cmp=$(apk version -t "$observed" "$floor") || cmp=ERROR
+                    state=VERSION_FAILED
+                    if [ "$cmp" = '=' ] || [ "$cmp" = '>' ]; then
+                      state=VERIFY_FAILED
+                      if apk_cmd verify "$1" > "/out/logs/$pkg-verify.txt" 2>&1; then
+                        file=$(basename "$1"); cp "$1" "/out/apks/$file"; state=VERIFIED
+                      fi
+                    fi
+                    ;;
+                  *) state=IDENTITY_FAILED ;;
+                esac
+              else state=IDENTITY_FAILED
+              fi
+            fi
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$floor" "$observed" "$cmp" "$state" "$file" >> /out/package-results.tsv
+            [ "$state" = VERIFIED ] || failed=1
+            rm -rf "$work"
+          done < /plan/packages.txt
+          exit "$failed"
+          ACQUIRE049
+          cid=$(docker create --platform linux/amd64 --user 0:0 --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh -e BRANCH "$IMAGE" -c 'mkdir -p /out; exec /bin/sh /plan/acquire.sh')
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp plan "$cid:/plan"
+          set +e
+          docker start -a "$cid"
+          run_rc=$?
+          set -e
+          docker cp "$cid:/out/." evidence/
+          test "$run_rc" -eq 0
+          test "$(docker container inspect -f '{{.State.ExitCode}}' "$cid")" -eq 0
+      - name: Record exact output manifest
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Preserve candidate-only evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-049-${{ matrix.lane }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+  gosu-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LANE: gosu
+      GOSU_COMMIT: 29b939aa5bd4dc588af765b8248f6e39150d2565
+      GO_VERSION: go1.27.5
+      GO_SHA256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+    steps:
+      - name: Verify source and build twice with pinned Go toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf 'HOLD / DENY\n' > evidence/authorization.txt
+          printf '%s\n' "$GITHUB_SHA" > evidence/source-commit.txt
+          printf '%s\n' "$GITHUB_RUN_ID" > evidence/source-run.txt
+          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > evidence/source-attempt.txt
+          printf '%s\n' "$LANE" > evidence/lane.txt
+          #!/bin/bash
+          set -euo pipefail
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          git init -q source
+          git -C source remote add origin https://github.com/tianon/gosu.git
+          git -C source fetch --depth 1 origin "$GOSU_COMMIT"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$GOSU_COMMIT"
+          git -C source fsck --strict
+          git -C source rev-parse HEAD > evidence/gosu-source-commit.txt
+          git -C source archive --format=tar HEAD | gzip -n > evidence/gosu-source.tar.gz
+          cp source/go.mod source/go.sum evidence/
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 -o toolchain.tar.gz "https://go.dev/dl/$GO_VERSION.linux-amd64.tar.gz"
+          printf '%s  toolchain.tar.gz\n' "$GO_SHA256" | sha256sum -c
+          printf '%s\n' "$GO_SHA256" > evidence/toolchain-archive-sha256.txt
+          mkdir toolchain
+          tar -xzf toolchain.tar.gz -C toolchain
+          export PATH="$PWD/toolchain/go/bin:$PATH" GOTOOLCHAIN=local GOENV=off GOWORK=off GOPATH="$PWD/gopath" GOMODCACHE="$PWD/modcache"
+          export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
+          export GOPRIVATE='' GONOSUMDB='' GONOPROXY='' GOFLAGS=''
+          go version | tee evidence/go-version.txt
+          test "$(go env GOVERSION)" = "$GO_VERSION"
+          cd source
+          go mod download 2>&1 | tee ../evidence/mod-download.txt
+          go mod verify 2>&1 | tee ../evidence/mod-verify.txt
+          git diff --exit-code -- go.mod go.sum
+          export GOPROXY=off GOSUMDB=off
+          GOCACHE="$PWD/../cache1" go build -mod=readonly -trimpath -buildvcs=false -o ../evidence/gosu .
+          GOCACHE="$PWD/../cache2" go build -mod=readonly -trimpath -buildvcs=false -o ../gosu-second .
+          cmp ../evidence/gosu ../gosu-second
+          sha256sum ../evidence/gosu ../gosu-second > ../evidence/reproducibility.txt
+          go version -m ../evidence/gosu > ../evidence/gosu-build-info.txt
+          file ../evidence/gosu > ../evidence/gosu-file.txt
+          readelf -h -l ../evidence/gosu > ../evidence/gosu-elf.txt
+          git diff --exit-code
+          printf 'REBUILT_IDENTICAL_BYTES\n' > ../evidence/build-state.txt
+      - name: Record exact output manifest
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Preserve candidate-only evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-049-gosu
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
