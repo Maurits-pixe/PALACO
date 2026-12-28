@@ -1,0 +1,1788 @@
+name: GO-19R Resolution 054 historical vulnerability snapshot succession
+on:
+  push:
+    branches: [candidate/go13-resolution-016-jre-evidence]
+    paths: [.github/workflows/go-19r-postgres-resolution-054.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  custody:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.preserve.outputs.artifact-id }}
+      artifact_digest: ${{ steps.preserve.outputs.artifact-digest }}
+    steps:
+      - name: Acquire public scanner release and exact OCI DB blob
+        shell: bash
+        run: |
+          cat > candidate050.py <<'PALACO053FILE'
+          """Offline-input and candidate image contract verifier; no release authority."""
+          import hashlib,io,json,re,stat,tarfile,zipfile,sys
+          from pathlib import Path
+          MAXZIP=32*1024**2
+          def need(ok,msg):
+              if not ok:raise ValueError(msg)
+          def sha(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
+          def json_load(p):return json.loads(Path(p).read_text())
+          def blob(b,n,h):need(len(b)==n and sha(b)==h,'exact byte identity')
+          def unpack(path,a):
+              raw=Path(path).read_bytes();blob(raw,a['size'],a['sha'])
+              files={};seen=set()
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  rows=z.infolist();need(len(rows)<=200 and sum(r.file_size for r in rows)<=128*1024**2,'ZIP bounds')
+                  for r in rows:
+                      n=r.filename
+                      need(n not in seen and not r.flag_bits&1,'duplicate/encrypted ZIP');seen.add(n)
+                      need(re.fullmatch(r'[A-Za-z0-9@+_.-]+(?:/[A-Za-z0-9@+_.-]+)*/?',n) and all(t not in ('.','..') for t in n.rstrip('/').split('/')),'ZIP path')
+                      if r.is_dir():continue
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG),'ZIP nonregular')
+                      files[n]=z.read(r)
+              checked=set()
+              for line in files['SHA256SUMS'].decode().splitlines():
+                  m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9@+_./-]+)',line);need(m is not None,'manifest syntax')
+                  h,n=m.groups();need(n in files and n not in checked and n!='SHA256SUMS' and sha(files[n])[7:]==h,'manifest byte binding');checked.add(n)
+              need(checked==set(files)-{'SHA256SUMS'},'manifest coverage')
+              for k,v in [('source-commit.txt',a['commit']),('source-run.txt',str(a['run'])),('source-attempt.txt',str(a['attempt'])),('lane.txt',a['lane']),('authorization.txt','HOLD / DENY')]:
+                  need(files[k]==(v+'\n').encode(),'prior run identity')
+              return files
+
+          def stage(p,apkzip,gosuzip,out):
+              af=unpack(apkzip,p['anchor']);gf=unpack(gosuzip,p['gosu']['anchor'])
+              expected=set();entries={}
+              for pkg, v in p['packages'].items():
+                  n=f'{pkg}-{v["version"]}.apk'
+                  need(re.fullmatch(r'[a-z0-9+_.-]+\.apk',n),'package filename')
+                  b=af['apks/'+n];blob(b,v['bytes'],v['sha']);expected.add('apks/'+n);entries[n]=b
+              need(expected=={n for n in af if n.startswith('apks/')},'unexpected APK')
+              need({k[5:]:sha(v) for k,v in af.items() if k.startswith('keys/')}==p['keys'],'prior key inventory')
+              g=gf['gosu'];blob(g,p['gosu']['bytes'],p['gosu']['sha']);entries['gosu']=g
+              out=Path(out);out.mkdir(exist_ok=False);(out/'apks').mkdir();(out/'keys').mkdir()
+              for n,b in entries.items():(out/('apks/'+n if n.endswith('.apk') else n)).write_bytes(b)
+              for k in p['keys']:(out/'keys'/k).write_bytes(af['keys/'+k])
+              return {'state':'EXACT_ACQUIRED_BYTES_STAGED','apk_count':len(expected),'release':'HOLD','authorization':'DENY'}
+
+          def inspect_base(p,i):
+              root=p['image'].split('@')[1]
+              need(i['Os']=='linux' and i['Architecture']=='amd64','base platform')
+              need(i['Id'] in (root,p['platform_manifest'],p['config']),'base object identity')
+              need(any(x in i['RepoDigests'] for x in ('postgres@'+root,'docker.io/library/postgres@'+root,'library/postgres@'+root)),'base repository digest')
+              need(i['RootFS']['Layers']==p['diffids'],'base DiffIDs')
+
+          def installed(raw):
+              rows={}
+              for block in raw.decode().strip().split('\n\n'):
+                  fields={}
+                  for ln in block.splitlines():
+                      if ln[:2] in ('P:','V:','A:'):
+                          need(ln[0] not in fields,'duplicate APK identity');fields[ln[0]]=ln[2:]
+                  need(set(fields)=={'P','V','A'} and fields['P'] not in rows,'invalid APK inventory')
+                  rows[fields['P']]=(fields['V'],fields['A'])
+              return rows
+
+          def compare_packages(p,b,c):
+              before,after=installed(b),installed(c)
+              need(set(before)==set(after),'unexpected addition/removal')
+              delta={k for k in before if before[k]!=after[k]}
+              need(delta==set(p['packages']),'unexpected or missing package changes')
+              for k,v in p['packages'].items():
+                  need(after[k][0]==v['version'] and after[k][1]==v['arch'] and before[k][1] in ('x86_64','noarch'),'installed package exact version or architecture')
+              return {'before_count':len(before),'after_count':len(after),'changes':{k:{'before':before[k][0],'after':after[k][0],'before_arch':before[k][1],'after_arch':after[k][1]} for k in sorted(delta)}}
+
+          CONFIG_FIELDS=('User','Env','Entrypoint','Cmd','WorkingDir','Volumes','ExposedPorts','StopSignal','Healthcheck','Labels','OnBuild','Shell')
+          def inspect_candidate(p,b,c):
+              inspect_base(p,b)
+              need(c['Os']=='linux' and c['Architecture']=='amd64','candidate platform')
+              layers=c['RootFS']['Layers'];need(layers[:len(p['diffids'])]==p['diffids'] and len(layers)==len(p['diffids'])+1,'candidate layer ancestry')
+              for k in CONFIG_FIELDS:need(b['Config'].get(k)==c['Config'].get(k),'runtime config changed: '+k)
+              return layers
+
+          def export_config(path,tag,inspect):
+              with tarfile.open(path,'r:') as t:
+                  members=t.getmembers();need(len(members)<500 and len({m.name for m in members})==len(members),'image archive member bound')
+                  def read(n,limit=8*1024**2):
+                      x=t.getmember(n);need(x.isfile() and x.size<=limit,'image metadata member');return t.extractfile(x).read()
+                  m=json.loads(read('manifest.json'));need(type(m) is list and len(m)==1 and m[0].get('RepoTags')==[tag],'export exact tag')
+                  name=m[0]['Config'];need(re.fullmatch(r'(?:blobs/sha256/)?[a-f0-9]{64}(?:\.json)?',name),'config member name')
+                  raw=read(name);digest=sha(raw);need(name.rsplit('/',1)[-1].removesuffix('.json')==digest[7:],'export config bytes')
+                  config=json.loads(raw);need(config['architecture']=='amd64' and config['os']=='linux' and config['rootfs']['diff_ids']==inspect['RootFS']['Layers'],'export config/platform')
+                  need(len(m[0]['Layers'])==len(inspect['RootFS']['Layers']),'export layer count')
+                  # Docker may expose a config ID or the manifest ID. In the latter case
+                  # bind the manifest object's exact bytes to the config and layer descriptors.
+                  if inspect['Id']!=digest:
+                      ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'inspect digest')
+                      mr=read('blobs/sha256/'+ident[7:]);need(sha(mr)==ident,'inspect manifest bytes')
+                      md=json.loads(mr);need(md['config']['digest']==digest and md['config']['size']==len(raw),'manifest config binding')
+                      need(len(md['layers'])==len(m[0]['Layers']),'manifest layer count')
+                  return raw
+
+          def scan_summary(p,config,scan):
+              need(scan.get('SchemaVersion')==2,'scanner schema')
+              m=scan['Metadata'];cfg=json.loads(config);diffids=cfg['rootfs']['diff_ids']
+              need(m['DiffIDs']==diffids,'scan DiffID mismatch')
+              need(m['ImageID']==sha(config),'scan config ID mismatch')
+              observed=m['ImageConfig'];expect=json.loads(config)
+              # Trivy serializes history timestamps to seconds in known 048 reports.
+              for a,b in zip(expect.get('history',[]),observed.get('history',[])):
+                  t=a.get('created')
+                  if type(t) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z',t) and b.get('created')==t.split('.')[0]+'Z':a['created']=b['created']
+              need(expect==observed,'scanner config projection')
+              need(scan.get('Trivy',{}).get('Version')=='0.76.0','scanner version')
+              res=scan['Results'];need(type(res) is list and res,'scanner results')
+              os_rows=[r for r in res if r.get('Class')=='os-pkgs' and r.get('Type')=='alpine']
+              need(len(os_rows)==1,'Alpine scan inventory')
+              pkgs=os_rows[0].get('Packages');need(type(pkgs) is list,'scanner package inventory absent')
+              for k,v in p['packages'].items():
+                  hits=[q for q in pkgs if q.get('Name')==k];need(len(hits)==1 and hits[0].get('Version')==v['version'],'scanner installed version: '+k)
+              counts={k:0 for k in ('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')};gosu=[]
+              for row in res:
+                  for v in row.get('Vulnerabilities') or []:
+                      sev=v['Severity'];need(sev in counts,'unknown severity label');counts[sev]+=1
+                      if row.get('Target')=='usr/local/bin/gosu' and sev in ('CRITICAL','HIGH','UNKNOWN'):gosu.append(v['VulnerabilityID'])
+              return {'counts':counts,'blocking_count':sum(counts[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'gosu_blocking_count':len(gosu),'release':'HOLD','authorization':'DENY'}
+
+          def main():
+              op=sys.argv[1];p=json_load('plan.json');ev=Path('evidence')
+              if op=='stage':
+                  r=stage(p,'apk.zip','gosu.zip','context/inputs')
+              elif op=='base':
+                  inspect_base(p,json_load(ev/'base-inspect.json')[0]);r={'base_verified':True}
+              elif op=='candidate':
+                  b=json_load(ev/'base-inspect.json')[0];c=json_load(ev/'candidate-inspect.json')[0]
+                  layers=inspect_candidate(p,b,c)
+                  r=compare_packages(p,(ev/'base-installed.txt').read_bytes(),(ev/'candidate-installed.txt').read_bytes())
+                  need((ev/'candidate-gosu-sha256.txt').read_text().split()[0]==p['gosu']['sha'][7:],'installed gosu bytes')
+                  need((ev/'base-entrypoint-sha256.txt').read_bytes()==(ev/'candidate-entrypoint-sha256.txt').read_bytes(),'entrypoint changed')
+                  need((ev/'base-postgres-version.txt').read_bytes()==(ev/'candidate-postgres-version.txt').read_bytes(),'postgres version changed')
+                  need((ev/'base-psql-version.txt').read_bytes()==(ev/'candidate-psql-version.txt').read_bytes(),'psql version changed')
+                  need(b'not found' not in (ev/'candidate-ldd.txt').read_bytes() and (ev/'candidate-ldd.txt').stat().st_size>0,'unresolved postgres linkage')
+                  raw=export_config('candidate-image.tar',sys.argv[2],c);(ev/'candidate-config.json').write_bytes(raw)
+                  r.update(config_digest=sha(raw),diffids=layers,candidate_tag=sys.argv[2],state='OFFLINE_INSTALL_CONTRACT_VERIFIED')
+              elif op=='scan':
+                  r=scan_summary(p,(ev/'candidate-config.json').read_bytes(),json_load(ev/'scan.json'))
+              else:raise ValueError('operation')
+              r.update(release='HOLD',authorization='DENY')
+              (ev/(op+'-receipt.json')).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          if __name__=='__main__':main()
+          PALACO053FILE
+          cat > custody053.py <<'PALACO053FILE'
+          """Public-source scanner and vulnerability DB custody. Byte identity, not authorization."""
+          import hashlib,json,os,re,stat,tarfile,zipfile,sys,shutil
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX=4*1024**3
+          RELEASE='v0.76.0'
+          ASSET='trivy_0.76.0_Linux-64bit.tar.gz'
+          CHECKS='trivy_0.76.0_checksums.txt'
+          FILES={'release.json','scanner.tar.gz','checksums.txt','db-manifest.json','db-config.json','db-layer.tar.gz','source.json'}
+          def stream_hash(p,max_size=MAX):
+              h=hashlib.sha256();n=0
+              with Path(p).open('rb') as f:
+                  for b in iter(lambda:f.read(1024*1024),b''):
+                      n+=len(b);need(n<=max_size,'size bound');h.update(b)
+              need(n>0,'empty file')
+              return {'sha':'sha256:'+h.hexdigest(),'bytes':n}
+          def exact(p,d):
+              v=stream_hash(p);need(v=={'sha':d['digest'],'bytes':d['size']},'descriptor bytes')
+          def manifest(c):
+              return {n:stream_hash(c/n) for n in sorted(FILES)}
+          def verify(c):
+              c=Path(c);need({p.name for p in c.iterdir()}==FILES|{'custody-manifest.json'},'custody inventory')
+              need(all(p.is_file() and not p.is_symlink() for p in c.iterdir()),'custody regular files')
+              dig=manifest(c);need(json.loads((c/'custody-manifest.json').read_text())==dig,'custody manifest')
+              s=json.loads((c/'source.json').read_text());need(s['release']=='HOLD' and s['authorization']=='DENY','scope')
+              need(s['scanner_release']==RELEASE and s['database_repository']=='ghcr.io/aquasecurity/trivy-db','source anchor')
+              need(re.fullmatch(r'[0-9a-f]{40}',s['commit']) and type(s['run']) is int and s['run']>0 and type(s['attempt']) is int and s['attempt']>0,'source identity')
+              release=json.loads((c/'release.json').read_text());need(release['tag_name']==RELEASE and release['draft'] is False and release['prerelease'] is False,'official version')
+              for n,f in [(ASSET,'scanner.tar.gz'),(CHECKS,'checksums.txt')]:
+                  rows=[a for a in release['assets'] if a['name']==n];need(len(rows)==1,'release asset unique')
+                  a=rows[0];need(a['browser_download_url']==f'https://github.com/aquasecurity/trivy/releases/download/{RELEASE}/{n}','release asset origin')
+                  need(dig[f]=={'sha':a['digest'],'bytes':a['size']},'published release asset digest')
+              checks=(c/'checksums.txt').read_text().splitlines();hits=[ln.split() for ln in checks if len(ln.split())==2 and ln.split()[1].lstrip('*')==ASSET]
+              need(len(hits)==1 and hits[0][0]==dig['scanner.tar.gz']['sha'][7:],'vendor checksum')
+              need(s['database_manifest_digest']==dig['db-manifest.json']['sha'],'registry manifest digest')
+              m=json.loads((c/'db-manifest.json').read_text());need(m['schemaVersion']==2 and m.get('mediaType')=='application/vnd.oci.image.manifest.v1+json','OCI DB manifest')
+              need(len(m['layers'])==1 and m['layers'][0]['mediaType']=='application/vnd.aquasec.trivy.db.layer.v1.tar+gzip','DB layer type')
+              exact(c/'db-config.json',m['config']);exact(c/'db-layer.tar.gz',m['layers'][0])
+              return {'source':s,'files':dig,'database_descriptor':m['layers'][0],'release':'HOLD','authorization':'DENY'}
+          def extract_member(t,m,dst,limit):
+              need(m.isfile() and 0<m.size<=limit,'tar member regular and bound')
+              with t.extractfile(m) as f,dst.open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              need(dst.stat().st_size==m.size,'tar member length')
+          def materialize(c,out):
+              info=verify(c);c=Path(c);out=Path(out)
+              need(not out.exists(),'fresh offline cache');out.mkdir();(out/'db').mkdir()
+              with tarfile.open(c/'scanner.tar.gz','r:gz') as t:
+                  rows=[m for m in t.getmembers() if m.name.removeprefix('./')=='trivy'];need(len(rows)==1,'scanner archive member')
+                  extract_member(t,rows[0],out/'trivy',512*1024**2)
+              (out/'trivy').chmod(0o500)
+              with tarfile.open(c/'db-layer.tar.gz','r:gz') as t:
+                  rows=t.getmembers();files={m.name.removeprefix('./'):m for m in rows if not m.isdir()}
+                  need(len(files)==sum(not m.isdir() for m in rows) and set(files)=={'metadata.json','trivy.db'},'DB archive inventory')
+                  for n,m in files.items():extract_member(t,m,out/'db'/n,MAX if n=='trivy.db' else 1024**2)
+              metadata=json.loads((out/'db'/'metadata.json').read_text())
+              need(metadata['Version']==2 and all(type(metadata[k]) is str and metadata[k] for k in ('UpdatedAt','NextUpdate')),'DB schema metadata')
+              return {'scanner':stream_hash(out/'trivy'),'database':stream_hash(out/'db'/'trivy.db'),'metadata':stream_hash(out/'db'/'metadata.json'),'metadata_fields':metadata,'database_manifest_digest':info['source']['database_manifest_digest'],'release':'HOLD','authorization':'DENY'}
+          def open_zip(zpath,out,expected_sha=None,expected_size=None):
+              v=stream_hash(zpath)
+              if expected_sha:need(v['sha']==expected_sha,'external custody ZIP digest')
+              if expected_size is not None:need(v['bytes']==expected_size,'external custody ZIP size')
+              out=Path(out);need(not out.exists(),'fresh custody directory');out.mkdir()
+              with zipfile.ZipFile(zpath) as z:
+                  rows=z.infolist();need(len(rows)==len(FILES)+1 and set(x.filename for x in rows)==FILES|{'custody-manifest.json'},'custody ZIP exact inventory')
+                  for r in rows:
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG) and not r.flag_bits&1 and 0<r.file_size<=MAX,'ZIP regular member bound')
+                      with z.open(r) as f,(out/r.filename).open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              return verify(out)
+          def unpack_image(zpath,out,a,receipt):
+              v=stream_hash(zpath);need(v=={'sha':a['sha'],'bytes':a['size']},'052 outer ZIP bytes')
+              out=Path(out);need(not out.exists(),'fresh image path')
+              with zipfile.ZipFile(zpath) as z:
+                  rows=z.infolist();need(len(rows)==1 and rows[0].filename=='recovered.tar' and rows[0].file_size==receipt['archive_bytes'] and stat.S_IFMT(rows[0].external_attr>>16) in (0,stat.S_IFREG) and not rows[0].flag_bits&1,'052 ZIP member')
+                  with z.open(rows[0]) as f,out.open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              need(stream_hash(out)=={'sha':receipt['archive_sha256'],'bytes':receipt['archive_bytes']},'052 exact inner image')
+          if __name__=='__main__':
+              mode=sys.argv[1]
+              if mode=='freeze':
+                  c=Path(sys.argv[2]);(c/'custody-manifest.json').write_text(json.dumps(manifest(c),sort_keys=True,indent=2)+'\n');r=verify(c)
+              elif mode=='open':r=open_zip(sys.argv[2],sys.argv[3],sys.argv[4])
+              elif mode=='materialize':r=materialize(sys.argv[2],sys.argv[3])
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO053FILE
+          cat > acquire053.sh <<'PALACO053FILE'
+          #!/usr/bin/env bash
+          # Public vendor acquisition; the only networked database acquisition step.
+          set -euo pipefail
+          mkdir custody
+          fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 240 "$@"; }
+          fetch --max-filesize 8388608 https://api.github.com/repos/aquasecurity/trivy/releases/tags/v0.76.0 -o custody/release.json
+          fetch --max-filesize 536870912 https://github.com/aquasecurity/trivy/releases/download/v0.76.0/trivy_0.76.0_Linux-64bit.tar.gz -o custody/scanner.tar.gz
+          fetch --max-filesize 1048576 https://github.com/aquasecurity/trivy/releases/download/v0.76.0/trivy_0.76.0_checksums.txt -o custody/checksums.txt
+          token=$(fetch --max-filesize 1048576 'https://ghcr.io/token?service=ghcr.io&scope=repository%3Aaquasecurity%2Ftrivy-db%3Apull' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+          test -n "$token"
+          echo "::add-mask::$token"
+          reg=https://ghcr.io/v2/aquasecurity/trivy-db
+          fetch --max-filesize 8388608 -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' -D db-headers.txt "$reg/manifests/2" -o custody/db-manifest.json
+          python3 - <<'PY'
+          import os,json,re,hashlib
+          from pathlib import Path
+          p=Path('custody/db-manifest.json');raw=p.read_bytes()
+          header=re.findall(r'^docker-content-digest:\s*(sha256:[a-f0-9]{64})\s*$',Path('db-headers.txt').read_text(),re.I|re.M)
+          assert header and header[-1]=='sha256:'+hashlib.sha256(raw).hexdigest(),'registry digest'
+          m=json.loads(raw);assert m['schemaVersion']==2 and m['mediaType']=='application/vnd.oci.image.manifest.v1+json' and len(m['layers'])==1
+          for d in (m['config'],m['layers'][0]):
+              assert re.fullmatch(r'sha256:[a-f0-9]{64}',d['digest']) and 0<d['size']<=4*1024**3
+          s={'scanner_release':'v0.76.0','database_repository':'ghcr.io/aquasecurity/trivy-db','database_tag':'2','database_manifest_digest':header[-1],'commit':os.environ['GITHUB_SHA'],'run':int(os.environ['GITHUB_RUN_ID']),'attempt':int(os.environ['GITHUB_RUN_ATTEMPT']),'release':'HOLD','authorization':'DENY'}
+          Path('custody/source.json').write_text(json.dumps(s,sort_keys=True,indent=2)+chr(10))
+          Path('db-descriptors.txt').write_text(m['config']['digest']+chr(10)+m['layers'][0]['digest']+chr(10))
+          PY
+          mapfile -t digests < db-descriptors.txt
+          fetch --max-filesize 8388608 -H "Authorization: Bearer $token" "$reg/blobs/${digests[0]}" -o custody/db-config.json
+          fetch --max-filesize 1073741824 -H "Authorization: Bearer $token" "$reg/blobs/${digests[1]}" -o custody/db-layer.tar.gz
+          unset token
+          python3 custody053.py freeze custody > custody-receipt.json
+          python3 custody053.py materialize custody acquired-check > acquisition-snapshot.json
+          # No scanner execution or network calls during materialization.
+          rm -rf acquired-check
+          PALACO053FILE
+          bash acquire053.sh
+
+      - name: Preserve immutable scanner and DB custody
+        id: preserve
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-054-custody
+          path: custody/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Preserve acquisition receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-054-acquisition
+          path: |
+            custody-receipt.json
+            acquisition-snapshot.json
+          if-no-files-found: warn
+          retention-days: 30
+  offline-replay:
+    needs: custody
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - lane: pg17-a323
+            plan: |
+              {"archive":{"attempt":1,"commit":"f77345e8313a7bd6287b26a74f527f31da6d27a2","filename":"PALACO_GO13_RESOLUTION_052_OCI_PG17-A323.zip","id":17964494698,"lane":"pg17-a323","oci":true,"run":52081948529,"sha":"sha256:5d401be17a4ec513b0bbff89ef3bef7e7dc269b1f23986f11c0b6b7e67662001","size":122982540},"image":{"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17437638248,"lane":"pg17-a323","run":50802376892,"sha":"sha256:077a5accf3c1a6b84ac47c2916c8654648072112d10b31982e88de1b9ba854ab","size":6458983},"authorization":"DENY","base_config":"sha256:63fb01dbab2f21a30c1188f6b05319df39b786a5845a5541299ed0dc3ed5bc69","base_image":"postgres:17.11-alpine3.23@sha256:05aa77262db9277fde6374bb2f901c9604b8a9373029e1a7993440c6aae48736","base_layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:813906b6fd4fb67d258c1f45b76e0b4fe3d4cc36519aa866a79fd007089f0e8d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:622bbbeca64598ddf69ef40991a7d53e85de9f1ac64b817e5c126cbef34f7be3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":899994},{"digest":"sha256:590328d80c7692dee67480dca851e12fe7ed822d31d53b28c72d3ec703f005da","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:40ee8e23829de3ada73302c8ee807ec5389c8f6f17440272c6630f1220f39fd4","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":111938492},{"digest":"sha256:02e56e91e5da1addf12331e226acc3e2a45e8ca406a72dfcd363d65cff3de132","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":10003},{"digest":"sha256:78e730896cded42473ac4d245d967de9d261966bbdf2807a7db1b487c5cd6077","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":128},{"digest":"sha256:69fcb43aac7a5ce7bf59cf81682de320bad31f8624821a22bc84666e69e417cf","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:4c8e2ef79fdb6e1e8713f1504c4e56d85ba43956c39487dd92b3b07f315a5e4a","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6111},{"digest":"sha256:c988d6c442ed517541f9ced851cc1d49519ae125ba9c61cf89f0c236f5784d37","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185}],"base_manifest":"sha256:2c42c21a8909d1b656ac93348db2862b6bad38091a9b0d3d1485479465802013","config":{"digest":"sha256:8267f263cc0cad52370c87b54e823821cf9bf28e6a9a3fd212a76b7fff6390f9","mediaType":"application/vnd.oci.image.config.v1+json","size":9303},"diffids":["sha256:54ea9baa1bbd7651dbda5c61569dad60fa601c73e5b784e154e8ba0f314e84fd","sha256:0cfba55e1d462f4d5d1f4be0a030818d3bf5836fce540aa153486c5157d59ef9","sha256:d95c4d3b017db828e63f54b9fbb24de0a074cfee6374d9dec52f0911a788a73d","sha256:4f3c1a49f345ce1f754f0150fe636cc1ea1e98bbe0717cc0734df7f486703c5b","sha256:9a7c927da34dc51e6d9d65e144cac1cbac861d41679d75e080a44bfcb0602131","sha256:078d5cb590b154f71e840b2b2f36218b517cb5830f6028f95b84671990aaedcf","sha256:ddffb0e0ad592ede6be95dfe327b83a624d8446e8d3a6fd83c1e1e78b6633977","sha256:a1828d4194a7ad29b7e76b8278d7398fb163a4f266e4af2a95a623463695451d","sha256:17f6d643abe27df746179bb9ab2eb162636f708be9ff01c92951ab25bf1a3231","sha256:ee1bfd09d21cfa264752e97bb530d1c7da650ff7c14ba46d461404526d0571c7","sha256:358972e2c67dd87a4f68bd00827edf663573b177ae30fed4e1282d73efa78665"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg17-a323","layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:813906b6fd4fb67d258c1f45b76e0b4fe3d4cc36519aa866a79fd007089f0e8d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:622bbbeca64598ddf69ef40991a7d53e85de9f1ac64b817e5c126cbef34f7be3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":899994},{"digest":"sha256:590328d80c7692dee67480dca851e12fe7ed822d31d53b28c72d3ec703f005da","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:40ee8e23829de3ada73302c8ee807ec5389c8f6f17440272c6630f1220f39fd4","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":111938492},{"digest":"sha256:02e56e91e5da1addf12331e226acc3e2a45e8ca406a72dfcd363d65cff3de132","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":10003},{"digest":"sha256:78e730896cded42473ac4d245d967de9d261966bbdf2807a7db1b487c5cd6077","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":128},{"digest":"sha256:69fcb43aac7a5ce7bf59cf81682de320bad31f8624821a22bc84666e69e417cf","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:4c8e2ef79fdb6e1e8713f1504c4e56d85ba43956c39487dd92b3b07f315a5e4a","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6111},{"digest":"sha256:c988d6c442ed517541f9ced851cc1d49519ae125ba9c61cf89f0c236f5784d37","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185},{"digest":"sha256:07cdc59df1bc8ed6e81753b4108d60c045a73c2f1f30552e8c66f7aeb8c81503","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6245669}],"manifest":"sha256:680e685bddcfb18f21228761ef6b4b06c6a395148dab844a38484b8093485f53","manifest_size":2377,"release":"HOLD","tag":"palaco-go13-pg17-a323:resolution052-offline"},"packages":{"busybox":{"arch":"x86_64","bytes":505124,"sha":"sha256:fa7fad070289ba79cc3c776f0f4155213a9dc004832ffea9bb8a780ca37ed163","version":"1.37.0-r34"},"busybox-binsh":{"arch":"noarch","bytes":1565,"sha":"sha256:c05e9ff1e83dcaafa69e8b2cddd20d14333efd261b21942cd25eae91b73c6ec4","version":"1.37.0-r34"},"krb5-libs":{"arch":"x86_64","bytes":767569,"sha":"sha256:094a628d0b12a9770aad1aca555e9f50da479995fbf07fdccd9978e90ad65ea3","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981270,"sha":"sha256:e36330f81a5177dcb9d77d14ea8a19563269a45d5bf7e8f8b6f4d54d4a51f86f","version":"3.5.10-r0"},"libssl3":{"arch":"x86_64","bytes":383417,"sha":"sha256:789b9a61675f4c0318818a892b3d5764837d3e9d72683cd86b92d392385c4fa3","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495897,"sha":"sha256:53cd72242e178e4887431abaf6c04f21307f406d578781f290f691569e8c7f0a","version":"2.13.9-r2"},"libxslt":{"arch":"x86_64","bytes":129875,"sha":"sha256:0469e5c1ebc5f9d07c260f403b8bc7faaf65f8672a1f113fda9d34ab5b6701a0","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4681,"sha":"sha256:3b9f089cdf83b7191dd3f78ddfdc164d9e2f877df08948b712d91a95c2badc26","version":"1.37.0-r34"}},"previous":{"blockers":0,"counts":{"CRITICAL":0,"HIGH":0,"LOW":1,"MEDIUM":1,"UNKNOWN":0},"findings":[{"fixed":"0.44.0","id":"CVE-2026-39824","installed":"v0.1.0","package":"golang.org/x/sys","severity":"LOW","source":"govulndb","status":"fixed","target":["lang-pkgs","gobinary","usr/local/bin/gosu"]},{"fixed":"1.4-r0","id":"CVE-2026-4738","installed":"1.3.2-r1","package":"zlib","severity":"MEDIUM","source":"alpine","status":"fixed","target":["os-pkgs","alpine","alpine-os"]}],"inventory":[{"arch":"","name":"github.com/moby/sys/user","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.4.1"},{"arch":"","name":"github.com/tianon/gosu","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":null},{"arch":"","name":"golang.org/x/sys","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.1.0"},{"arch":"","name":"stdlib","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v1.27.5"},{"arch":"noarch","name":".postgresql-rundeps","target":["os-pkgs","alpine","alpine-os"],"version":"20261021.211311"},{"arch":"noarch","name":"busybox-binsh","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r34"},{"arch":"x86_64","name":"alpine-baselayout","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r0"},{"arch":"x86_64","name":"alpine-baselayout-data","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r0"},{"arch":"x86_64","name":"alpine-keys","target":["os-pkgs","alpine","alpine-os"],"version":"2.6-r0"},{"arch":"x86_64","name":"alpine-release","target":["os-pkgs","alpine","alpine-os"],"version":"3.23.7-r0"},{"arch":"x86_64","name":"apk-tools","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"bash","target":["os-pkgs","alpine","alpine-os"],"version":"5.3.3-r1"},{"arch":"x86_64","name":"busybox","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r34"},{"arch":"x86_64","name":"ca-certificates-bundle","target":["os-pkgs","alpine","alpine-os"],"version":"20261020-r0"},{"arch":"x86_64","name":"gdbm","target":["os-pkgs","alpine","alpine-os"],"version":"1.26-r0"},{"arch":"x86_64","name":"icu-data-full","target":["os-pkgs","alpine","alpine-os"],"version":"76.1-r1"},{"arch":"x86_64","name":"icu-libs","target":["os-pkgs","alpine","alpine-os"],"version":"76.1-r1"},{"arch":"x86_64","name":"keyutils-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.6.3-r4"},{"arch":"x86_64","name":"krb5-conf","target":["os-pkgs","alpine","alpine-os"],"version":"1.0-r2"},{"arch":"x86_64","name":"krb5-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.22.5-r0"},{"arch":"x86_64","name":"libapk","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"libcom_err","target":["os-pkgs","alpine","alpine-os"],"version":"1.47.3-r0"},{"arch":"x86_64","name":"libcrypto3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libedit","target":["os-pkgs","alpine","alpine-os"],"version":"20251016.3.1-r0"},{"arch":"x86_64","name":"libffi","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.2-r0"},{"arch":"x86_64","name":"libgcc","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r2"},{"arch":"x86_64","name":"libldap","target":["os-pkgs","alpine","alpine-os"],"version":"2.6.13-r0"},{"arch":"x86_64","name":"libncursesw","target":["os-pkgs","alpine","alpine-os"],"version":"6.5_p20251123-r0"},{"arch":"x86_64","name":"libsasl","target":["os-pkgs","alpine","alpine-os"],"version":"2.1.28-r9"},{"arch":"x86_64","name":"libssl3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libstdc++","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r2"},{"arch":"x86_64","name":"libuuid","target":["os-pkgs","alpine","alpine-os"],"version":"2.41.6-r1"},{"arch":"x86_64","name":"libverto","target":["os-pkgs","alpine","alpine-os"],"version":"0.3.2-r2"},{"arch":"x86_64","name":"libxml2","target":["os-pkgs","alpine","alpine-os"],"version":"2.13.9-r2"},{"arch":"x86_64","name":"libxslt","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.43-r4"},{"arch":"x86_64","name":"llvm21-libs","target":["os-pkgs","alpine","alpine-os"],"version":"21.1.2-r1"},{"arch":"x86_64","name":"lz4-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.10.0-r0"},{"arch":"x86_64","name":"musl","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.5-r24"},{"arch":"x86_64","name":"musl-utils","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.5-r24"},{"arch":"x86_64","name":"ncurses-terminfo-base","target":["os-pkgs","alpine","alpine-os"],"version":"6.5_p20251123-r0"},{"arch":"x86_64","name":"nss_wrapper","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.12-r1"},{"arch":"x86_64","name":"readline","target":["os-pkgs","alpine","alpine-os"],"version":"8.3.1-r0"},{"arch":"x86_64","name":"scanelf","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.8-r2"},{"arch":"x86_64","name":"ssl_client","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r34"},{"arch":"x86_64","name":"tzdata","target":["os-pkgs","alpine","alpine-os"],"version":"2026e-r0"},{"arch":"x86_64","name":"xz-libs","target":["os-pkgs","alpine","alpine-os"],"version":"5.8.4-r0"},{"arch":"x86_64","name":"zlib","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.2-r1"},{"arch":"x86_64","name":"zstd","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"},{"arch":"x86_64","name":"zstd-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"}]},"previous_db_sha256":"6d344b2fc8d7d76c7ef3bf17898cbe2de716dbedc51fe0137f2ec6ba58f22e31","transport":{"archive_bytes":122982400,"archive_sha256":"sha256:6291dccd9b5a383bc906510d285d35cc3a4d7cf5e44bd42e983105eb28b747f0"}}
+          - lane: pg17-a324
+            plan: |
+              {"archive":{"attempt":1,"commit":"f77345e8313a7bd6287b26a74f527f31da6d27a2","filename":"PALACO_GO13_RESOLUTION_052_OCI_PG17-A324.zip","id":17964468838,"lane":"pg17-a324","oci":true,"run":52081948529,"sha":"sha256:5be62eebc211e4fbd42b8baac519f5455532ee9e00253da8d0fd8cce80db800c","size":123474060},"image":{"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17437492977,"lane":"pg17-a324","run":50802376892,"sha":"sha256:28b597bee15e65358b08ef25ccef8cf542021d626e25cff9158fe3e902f091e1","size":6458858},"authorization":"DENY","base_config":"sha256:ab20e934b27ba3ff927c1b4c9ff8cf6c32f315f743efe68dd3441182a87fb085","base_image":"postgres:17.11-alpine3.24@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b","base_layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9098654d337792c4c42bd3a73896b70a6c248259ccfc5f684857a3fa19fd93cb","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:dddde5442af41c3b2874cdc2863276d1f33277da66d1975001cb5fb390de9a7d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900009},{"digest":"sha256:fa5e490e3893d7bb6a7df997363332968f49564a1611dababd7167839c3e9dc3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:694a01b64034f0992326512adbafc93dd0b318fde13b91ba7b59f3af999cb169","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":112421798},{"digest":"sha256:7a82a00c713d2e6c6d07e73d5d08f852985a3a3fe4a2be1a32049b122ba5c40f","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":9999},{"digest":"sha256:d6e09b1bfe5f8e510b39401758b39f0772bfd98fa267bc7064f99dce925d7535","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:e018eb860c5e472edb8e38c5ed9bb5ddd5b9d979da4dd2b31729d167b56d4b03","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:f5e975d661d7f5f28eed5fb0d019fad8adf14789168c029a65c9da779e518835","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:d5bf1ad711f76c3f7ba71d3bc71bd9f7535692290948731b61e44b6d96b23c4e","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":186}],"base_manifest":"sha256:e4cb93687b062cd25a0e8f672d85a7708235009d70d31f8a7698d9370092a9c4","config":{"digest":"sha256:ab309470ac8ca6c632fa6a7c15db2e02a7822abfa4478f85d788d7bd3aa5b0f4","mediaType":"application/vnd.oci.image.config.v1+json","size":9303},"diffids":["sha256:75c137aedfb2760f88629236cb7b797630aed0c3d91d626d1d1bb694878fc2ba","sha256:a46a3bafcb603dc97670597201246506f98e5a6372d6dd6bff95fbe82c2daaaf","sha256:957d26e53b1ed5152079038cf0de8c6d0bd52a816ad3e20cc4cdbd7cd55bf9d8","sha256:b9f6ca12141f3136dbd518d2a9ed11e7129b12951b8984be8a9477e064048831","sha256:fa51465d1f6a9413b09529e99f73b7154a15db7457fcc0fe0a11f875d919212f","sha256:b2711a83336c81a02ba25e3c640502b1a00e597add8ac44ef3231ca00cf46f48","sha256:9087553371de5b60cd2b27440cc4d6ee9da8bb1db1e9cf4cd684f8c91ffa5ef5","sha256:65a170ef4c1b8d8abe86b5f7b0ccc2f643f2d4f347545125b4d3632c409e136b","sha256:1da1a2dfe2071240acddfd3e74e462ce03490d59416a4cb3eef8e48a8b3ca37b","sha256:3936a53132a14ee4a433e0b6c5185bc6df36fb0b2b61196cf97890bdd7fa85de","sha256:a699dcaf04c110ef7bf0dffae5593ede95e21384fe5cd03c62498df376f888cc"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg17-a324","layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9098654d337792c4c42bd3a73896b70a6c248259ccfc5f684857a3fa19fd93cb","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:dddde5442af41c3b2874cdc2863276d1f33277da66d1975001cb5fb390de9a7d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900009},{"digest":"sha256:fa5e490e3893d7bb6a7df997363332968f49564a1611dababd7167839c3e9dc3","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:694a01b64034f0992326512adbafc93dd0b318fde13b91ba7b59f3af999cb169","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":112421798},{"digest":"sha256:7a82a00c713d2e6c6d07e73d5d08f852985a3a3fe4a2be1a32049b122ba5c40f","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":9999},{"digest":"sha256:d6e09b1bfe5f8e510b39401758b39f0772bfd98fa267bc7064f99dce925d7535","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:e018eb860c5e472edb8e38c5ed9bb5ddd5b9d979da4dd2b31729d167b56d4b03","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":169},{"digest":"sha256:f5e975d661d7f5f28eed5fb0d019fad8adf14789168c029a65c9da779e518835","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:d5bf1ad711f76c3f7ba71d3bc71bd9f7535692290948731b61e44b6d96b23c4e","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":186},{"digest":"sha256:016f8349646517b3c3fdf574b25be03fb519ae88cb75708cf4d2f4a31ca3a75c","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6245710}],"manifest":"sha256:9f31e1f30b786f3143b2c6da2ffee0ad84c7ea3e2f4133d73a02a1fcab0aebdc","manifest_size":2376,"release":"HOLD","tag":"palaco-go13-pg17-a324:resolution052-offline"},"packages":{"busybox":{"arch":"x86_64","bytes":505165,"sha":"sha256:a3b1ce37f7196f6996a01815b530cbabbef2240880d453302b5a6e5bc9f24dc2","version":"1.37.0-r35"},"busybox-binsh":{"arch":"noarch","bytes":1567,"sha":"sha256:be137b9cc3e728ce2535d1f32eaeb7700865e7595562c61a2962913e21bf7b6e","version":"1.37.0-r35"},"krb5-libs":{"arch":"x86_64","bytes":767566,"sha":"sha256:3a900c49c9e56dd4350f53cc8bf906b7d92aaa95b7f7467d677329bce8dd01c5","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981271,"sha":"sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817","version":"3.5.10-r0"},"libssl3":{"arch":"x86_64","bytes":383411,"sha":"sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495894,"sha":"sha256:b7d56295eab909875e724992b53ccc242fa792b40d682f303595f958a97b0224","version":"2.13.9-r5"},"libxslt":{"arch":"x86_64","bytes":129876,"sha":"sha256:40e6cc7d09ce1e69421c2b37e1da4e9afef486843f21c3a79339cd6d93c1c617","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4685,"sha":"sha256:80d68aab6e9dbab419e3c0b1db4ad09ba3bd383fcb70661508fc2f1a2625bbcf","version":"1.37.0-r35"}},"previous":{"blockers":0,"counts":{"CRITICAL":0,"HIGH":0,"LOW":1,"MEDIUM":1,"UNKNOWN":0},"findings":[{"fixed":"0.44.0","id":"CVE-2026-39824","installed":"v0.1.0","package":"golang.org/x/sys","severity":"LOW","source":"govulndb","status":"fixed","target":["lang-pkgs","gobinary","usr/local/bin/gosu"]},{"fixed":"1.4-r0","id":"CVE-2026-4738","installed":"1.3.2-r1","package":"zlib","severity":"MEDIUM","source":"alpine","status":"fixed","target":["os-pkgs","alpine","alpine-os"]}],"inventory":[{"arch":"","name":"github.com/moby/sys/user","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.4.1"},{"arch":"","name":"github.com/tianon/gosu","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":null},{"arch":"","name":"golang.org/x/sys","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.1.0"},{"arch":"","name":"stdlib","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v1.27.5"},{"arch":"noarch","name":".postgresql-rundeps","target":["os-pkgs","alpine","alpine-os"],"version":"20261021.225731"},{"arch":"noarch","name":"busybox-binsh","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r35"},{"arch":"x86_64","name":"alpine-baselayout","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r1"},{"arch":"x86_64","name":"alpine-baselayout-data","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r1"},{"arch":"x86_64","name":"alpine-keys","target":["os-pkgs","alpine","alpine-os"],"version":"2.6-r0"},{"arch":"x86_64","name":"alpine-release","target":["os-pkgs","alpine","alpine-os"],"version":"3.24.3-r0"},{"arch":"x86_64","name":"apk-tools","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"bash","target":["os-pkgs","alpine","alpine-os"],"version":"5.3.9-r1"},{"arch":"x86_64","name":"busybox","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r35"},{"arch":"x86_64","name":"ca-certificates-bundle","target":["os-pkgs","alpine","alpine-os"],"version":"20261020-r0"},{"arch":"x86_64","name":"gdbm","target":["os-pkgs","alpine","alpine-os"],"version":"1.26-r0"},{"arch":"x86_64","name":"icu-data-full","target":["os-pkgs","alpine","alpine-os"],"version":"78.1-r0"},{"arch":"x86_64","name":"icu-libs","target":["os-pkgs","alpine","alpine-os"],"version":"78.1-r0"},{"arch":"x86_64","name":"keyutils-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.6.3-r4"},{"arch":"x86_64","name":"krb5-conf","target":["os-pkgs","alpine","alpine-os"],"version":"1.0-r2"},{"arch":"x86_64","name":"krb5-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.22.5-r0"},{"arch":"x86_64","name":"libapk","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"libcom_err","target":["os-pkgs","alpine","alpine-os"],"version":"1.47.4-r0"},{"arch":"x86_64","name":"libcrypto3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libedit","target":["os-pkgs","alpine","alpine-os"],"version":"20260508.3.1-r1"},{"arch":"x86_64","name":"libffi","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.2-r1"},{"arch":"x86_64","name":"libgcc","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r5"},{"arch":"x86_64","name":"libldap","target":["os-pkgs","alpine","alpine-os"],"version":"2.6.15-r0"},{"arch":"x86_64","name":"libncursesw","target":["os-pkgs","alpine","alpine-os"],"version":"6.6_p20260516-r0"},{"arch":"x86_64","name":"libsasl","target":["os-pkgs","alpine","alpine-os"],"version":"2.1.28-r9"},{"arch":"x86_64","name":"libssl3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libstdc++","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r5"},{"arch":"x86_64","name":"libuuid","target":["os-pkgs","alpine","alpine-os"],"version":"2.42.3-r1"},{"arch":"x86_64","name":"libverto","target":["os-pkgs","alpine","alpine-os"],"version":"0.3.2-r2"},{"arch":"x86_64","name":"libxml2","target":["os-pkgs","alpine","alpine-os"],"version":"2.13.9-r5"},{"arch":"x86_64","name":"libxslt","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.43-r4"},{"arch":"x86_64","name":"llvm21-libs","target":["os-pkgs","alpine","alpine-os"],"version":"21.1.8-r1"},{"arch":"x86_64","name":"lz4-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.10.0-r1"},{"arch":"x86_64","name":"musl","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.6-r3"},{"arch":"x86_64","name":"musl-utils","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.6-r3"},{"arch":"x86_64","name":"ncurses-terminfo-base","target":["os-pkgs","alpine","alpine-os"],"version":"6.6_p20260516-r0"},{"arch":"x86_64","name":"nss_wrapper","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.12-r1"},{"arch":"x86_64","name":"readline","target":["os-pkgs","alpine","alpine-os"],"version":"8.3.3-r1"},{"arch":"x86_64","name":"scanelf","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.9-r1"},{"arch":"x86_64","name":"ssl_client","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r35"},{"arch":"x86_64","name":"tzdata","target":["os-pkgs","alpine","alpine-os"],"version":"2026e-r0"},{"arch":"x86_64","name":"xz-libs","target":["os-pkgs","alpine","alpine-os"],"version":"5.8.4-r0"},{"arch":"x86_64","name":"zlib","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.2-r1"},{"arch":"x86_64","name":"zstd","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"},{"arch":"x86_64","name":"zstd-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"}]},"previous_db_sha256":"6d344b2fc8d7d76c7ef3bf17898cbe2de716dbedc51fe0137f2ec6ba58f22e31","transport":{"archive_bytes":123473920,"archive_sha256":"sha256:eea4db5f99ca7af2f74a7fb9db9d4c8883d06b866de3f50efc3587d5f7b305e3"}}
+          - lane: pg18-a323
+            plan: |
+              {"archive":{"attempt":1,"commit":"f77345e8313a7bd6287b26a74f527f31da6d27a2","filename":"PALACO_GO13_RESOLUTION_052_OCI_PG18-A323.zip","id":17964369095,"lane":"pg18-a323","oci":true,"run":52081948529,"sha":"sha256:ca54a3cff34fc743c3b473c8eba284533a019fe5717e7a53a17595e2eef8bd28","size":126668940},"image":{"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17437134468,"lane":"pg18-a323","run":50802376892,"sha":"sha256:e1e4793d403b127bf44bf11ea607758497110ae8e813a261933d430eac29a44b","size":7290322},"authorization":"DENY","base_config":"sha256:6a7f7cd6ec4a7e5364e98cfcafb0a5c07f6284ed222a0710ac730f4983da154e","base_image":"postgres:18.6-alpine3.23@sha256:1a0c23d53c1ad77468c8653fa6eed4f4105cfbef9e6f027bc1dfeb16949a8c29","base_layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:128f126c794159ba4cd0655d7ecc3b2e93c0de26a24f997496632b8be16ff095","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:c7feac65faa3b126c5ccdae6332b5a473e76ac205d3eee321a4e6906be5ba422","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900001},{"digest":"sha256:fa33325271ce107ea40802bfd81248ee604e0f59be56cd133e998afbd5349371","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:30dd53984343d08c36ed2b0220889b56372b36aa5edd6272ec205dd6af41c893","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":114795682},{"digest":"sha256:2730eae45ef1c76b86739732f904c4a314d12b290aaa193071a699d091171338","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19008},{"digest":"sha256:944aa133c745d75b47d396b2b633439bf77b70657e2fc215b31553e41d44e1d5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:5900d5f12dc549caae7229651c54c19cebca2419d34932a158199074cb526d45","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6107},{"digest":"sha256:3eb64866783444a45e80bb147c2452ac6db8dc9832563e6443bf5892b16acdf2","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185}],"base_manifest":"sha256:dd504ba15d335bb17f83ed48a75899501be82726126a691f597fb91e1e505373","config":{"digest":"sha256:2acad3560c2f64fab093cd85eb46ecac92afcd71c221965b295b73a701be1785","mediaType":"application/vnd.oci.image.config.v1+json","size":9087},"diffids":["sha256:54ea9baa1bbd7651dbda5c61569dad60fa601c73e5b784e154e8ba0f314e84fd","sha256:a829e3edf8611056819196ed14969082fc17c726ca8ec4220f7c1e7169a321b3","sha256:73d603544781f8d14e4577d7c9e7c9e08e99a29ead0beb69f4798d600143fa93","sha256:500327caf3ad7293c2ac51a96f74e894bfe2bc1900107e50d53fd9dd0d061bc5","sha256:7f1761239e7c83164473067034599818c976d822a5c3885bd300e63b59e01a94","sha256:43c2081a6a82c5bae372c407ca4cccd079ced4444b599ac72d59cb6b4a85313e","sha256:37642f9cc7a390050b8aa0d16fc77d894782743f540cde9351262e5be026e88b","sha256:2628e5b494f9bb9644bbac4c7cbf5cd39d04252b5bb7e5431567d3bf4e914c1e","sha256:9d79908a9b39fd788bb9c8a6aa54e002f2f434a5177f1ee8c858d61b4613b63b","sha256:6c4eb4e87f7a437e816fb523e30b98fa85ebe6db6e3f0dea44f5ce8f00726f3a"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg18-a323","layers":[{"digest":"sha256:5e9b4a97f6395abf54a5c584be133078deb2295e280dd0b9e77638874d07b637","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3852227},{"digest":"sha256:128f126c794159ba4cd0655d7ecc3b2e93c0de26a24f997496632b8be16ff095","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":968},{"digest":"sha256:c7feac65faa3b126c5ccdae6332b5a473e76ac205d3eee321a4e6906be5ba422","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900001},{"digest":"sha256:fa33325271ce107ea40802bfd81248ee604e0f59be56cd133e998afbd5349371","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:30dd53984343d08c36ed2b0220889b56372b36aa5edd6272ec205dd6af41c893","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":114795682},{"digest":"sha256:2730eae45ef1c76b86739732f904c4a314d12b290aaa193071a699d091171338","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19008},{"digest":"sha256:944aa133c745d75b47d396b2b633439bf77b70657e2fc215b31553e41d44e1d5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:5900d5f12dc549caae7229651c54c19cebca2419d34932a158199074cb526d45","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6107},{"digest":"sha256:3eb64866783444a45e80bb147c2452ac6db8dc9832563e6443bf5892b16acdf2","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":185},{"digest":"sha256:fddb6f6a55080f584f09006f540fa114c8c590cb6219cbf5e1a0d66b9b08086f","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":7064120}],"manifest":"sha256:e56bee0c88f0eb121ba7b702674d9c2c214349d9955a19c3dcd31d2fc98aa18b","manifest_size":2189,"release":"HOLD","tag":"palaco-go13-pg18-a323:resolution052-offline"},"packages":{"brotli-libs":{"arch":"x86_64","bytes":429434,"sha":"sha256:cf3dc08928958bb42fe71c07a179ca33adb9e2c341daa29d88777061956d84f5","version":"1.2.1-r0"},"busybox":{"arch":"x86_64","bytes":505124,"sha":"sha256:fa7fad070289ba79cc3c776f0f4155213a9dc004832ffea9bb8a780ca37ed163","version":"1.37.0-r34"},"busybox-binsh":{"arch":"noarch","bytes":1565,"sha":"sha256:c05e9ff1e83dcaafa69e8b2cddd20d14333efd261b21942cd25eae91b73c6ec4","version":"1.37.0-r34"},"krb5-libs":{"arch":"x86_64","bytes":767569,"sha":"sha256:094a628d0b12a9770aad1aca555e9f50da479995fbf07fdccd9978e90ad65ea3","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981270,"sha":"sha256:e36330f81a5177dcb9d77d14ea8a19563269a45d5bf7e8f8b6f4d54d4a51f86f","version":"3.5.10-r0"},"libcurl":{"arch":"x86_64","bytes":364575,"sha":"sha256:d35e08ce3bafbcaf1a68512ac31483bd93e795ad5e8d8bfd76ada3106d81b569","version":"8.23.0-r0"},"libssl3":{"arch":"x86_64","bytes":383417,"sha":"sha256:789b9a61675f4c0318818a892b3d5764837d3e9d72683cd86b92d392385c4fa3","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495897,"sha":"sha256:53cd72242e178e4887431abaf6c04f21307f406d578781f290f691569e8c7f0a","version":"2.13.9-r2"},"libxslt":{"arch":"x86_64","bytes":129875,"sha":"sha256:0469e5c1ebc5f9d07c260f403b8bc7faaf65f8672a1f113fda9d34ab5b6701a0","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4681,"sha":"sha256:3b9f089cdf83b7191dd3f78ddfdc164d9e2f877df08948b712d91a95c2badc26","version":"1.37.0-r34"}},"previous":{"blockers":0,"counts":{"CRITICAL":0,"HIGH":0,"LOW":1,"MEDIUM":1,"UNKNOWN":0},"findings":[{"fixed":"0.44.0","id":"CVE-2026-39824","installed":"v0.1.0","package":"golang.org/x/sys","severity":"LOW","source":"govulndb","status":"fixed","target":["lang-pkgs","gobinary","usr/local/bin/gosu"]},{"fixed":"1.4-r0","id":"CVE-2026-4738","installed":"1.3.2-r1","package":"zlib","severity":"MEDIUM","source":"alpine","status":"fixed","target":["os-pkgs","alpine","alpine-os"]}],"inventory":[{"arch":"","name":"github.com/moby/sys/user","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.4.1"},{"arch":"","name":"github.com/tianon/gosu","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":null},{"arch":"","name":"golang.org/x/sys","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.1.0"},{"arch":"","name":"stdlib","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v1.27.5"},{"arch":"noarch","name":".postgresql-rundeps","target":["os-pkgs","alpine","alpine-os"],"version":"20261021.211241"},{"arch":"noarch","name":"busybox-binsh","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r34"},{"arch":"x86_64","name":"alpine-baselayout","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r0"},{"arch":"x86_64","name":"alpine-baselayout-data","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r0"},{"arch":"x86_64","name":"alpine-keys","target":["os-pkgs","alpine","alpine-os"],"version":"2.6-r0"},{"arch":"x86_64","name":"alpine-release","target":["os-pkgs","alpine","alpine-os"],"version":"3.23.7-r0"},{"arch":"x86_64","name":"apk-tools","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"bash","target":["os-pkgs","alpine","alpine-os"],"version":"5.3.3-r1"},{"arch":"x86_64","name":"brotli-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.1-r0"},{"arch":"x86_64","name":"busybox","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r34"},{"arch":"x86_64","name":"c-ares","target":["os-pkgs","alpine","alpine-os"],"version":"1.34.9-r0"},{"arch":"x86_64","name":"ca-certificates-bundle","target":["os-pkgs","alpine","alpine-os"],"version":"20261020-r0"},{"arch":"x86_64","name":"gdbm","target":["os-pkgs","alpine","alpine-os"],"version":"1.26-r0"},{"arch":"x86_64","name":"icu-data-full","target":["os-pkgs","alpine","alpine-os"],"version":"76.1-r1"},{"arch":"x86_64","name":"icu-libs","target":["os-pkgs","alpine","alpine-os"],"version":"76.1-r1"},{"arch":"x86_64","name":"keyutils-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.6.3-r4"},{"arch":"x86_64","name":"krb5-conf","target":["os-pkgs","alpine","alpine-os"],"version":"1.0-r2"},{"arch":"x86_64","name":"krb5-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.22.5-r0"},{"arch":"x86_64","name":"libapk","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"libcom_err","target":["os-pkgs","alpine","alpine-os"],"version":"1.47.3-r0"},{"arch":"x86_64","name":"libcrypto3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libcurl","target":["os-pkgs","alpine","alpine-os"],"version":"8.23.0-r0"},{"arch":"x86_64","name":"libedit","target":["os-pkgs","alpine","alpine-os"],"version":"20251016.3.1-r0"},{"arch":"x86_64","name":"libffi","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.2-r0"},{"arch":"x86_64","name":"libgcc","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r2"},{"arch":"x86_64","name":"libidn2","target":["os-pkgs","alpine","alpine-os"],"version":"2.3.8-r0"},{"arch":"x86_64","name":"libldap","target":["os-pkgs","alpine","alpine-os"],"version":"2.6.13-r0"},{"arch":"x86_64","name":"libncursesw","target":["os-pkgs","alpine","alpine-os"],"version":"6.5_p20251123-r0"},{"arch":"x86_64","name":"libpsl","target":["os-pkgs","alpine","alpine-os"],"version":"0.21.5-r3"},{"arch":"x86_64","name":"libsasl","target":["os-pkgs","alpine","alpine-os"],"version":"2.1.28-r9"},{"arch":"x86_64","name":"libssl3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libstdc++","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r2"},{"arch":"x86_64","name":"libunistring","target":["os-pkgs","alpine","alpine-os"],"version":"1.4.1-r0"},{"arch":"x86_64","name":"liburing","target":["os-pkgs","alpine","alpine-os"],"version":"2.12-r0"},{"arch":"x86_64","name":"libuuid","target":["os-pkgs","alpine","alpine-os"],"version":"2.41.6-r1"},{"arch":"x86_64","name":"libverto","target":["os-pkgs","alpine","alpine-os"],"version":"0.3.2-r2"},{"arch":"x86_64","name":"libxml2","target":["os-pkgs","alpine","alpine-os"],"version":"2.13.9-r2"},{"arch":"x86_64","name":"libxslt","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.43-r4"},{"arch":"x86_64","name":"llvm21-libs","target":["os-pkgs","alpine","alpine-os"],"version":"21.1.2-r1"},{"arch":"x86_64","name":"lz4-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.10.0-r0"},{"arch":"x86_64","name":"musl","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.5-r24"},{"arch":"x86_64","name":"musl-utils","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.5-r24"},{"arch":"x86_64","name":"ncurses-terminfo-base","target":["os-pkgs","alpine","alpine-os"],"version":"6.5_p20251123-r0"},{"arch":"x86_64","name":"nghttp2-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.69.0-r0"},{"arch":"x86_64","name":"nss_wrapper","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.12-r1"},{"arch":"x86_64","name":"readline","target":["os-pkgs","alpine","alpine-os"],"version":"8.3.1-r0"},{"arch":"x86_64","name":"scanelf","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.8-r2"},{"arch":"x86_64","name":"ssl_client","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r34"},{"arch":"x86_64","name":"tzdata","target":["os-pkgs","alpine","alpine-os"],"version":"2026e-r0"},{"arch":"x86_64","name":"xz-libs","target":["os-pkgs","alpine","alpine-os"],"version":"5.8.4-r0"},{"arch":"x86_64","name":"zlib","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.2-r1"},{"arch":"x86_64","name":"zstd","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"},{"arch":"x86_64","name":"zstd-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"}]},"previous_db_sha256":"6d344b2fc8d7d76c7ef3bf17898cbe2de716dbedc51fe0137f2ec6ba58f22e31","transport":{"archive_bytes":126668800,"archive_sha256":"sha256:c41155df87e02b271580da74dee05951edd0a9a3d57e2f01a452b3fdbf1f9676"}}
+          - lane: pg18-a324
+            plan: |
+              {"archive":{"attempt":1,"commit":"f77345e8313a7bd6287b26a74f527f31da6d27a2","filename":"PALACO_GO13_RESOLUTION_052_OCI_PG18-A324.zip","id":17965420521,"lane":"pg18-a324","oci":true,"run":52081948529,"sha":"sha256:71b5ac5ee8fea14f2d9e44e39634444b963d74dbd5f477753cf6195aa723bf43","size":127139980},"image":{"anchor":{"attempt":1,"commit":"9e18ab75ca853c3759566c527a89a03164f753dc","id":17438690727,"lane":"pg18-a324","run":50802376892,"sha":"sha256:cd13476640224aefcdc17eb00a1aa4c37686fabbd3a4b0674a8a33b6a00258bc","size":7290595},"authorization":"DENY","base_config":"sha256:57b23a0326ee442e83b3d3fa027c5a148be0a392d7c91d1ca4e1e70131ee859a","base_image":"postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5","base_layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9b7e1e6003c93d7d6d29ceddd88f54da5af3ef40c9a7c117ba25feeddefdde90","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:c636fe474156f1a3e19326edfd3bcc4dbdf4ce2ef649704ae14929fd948977c5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900002},{"digest":"sha256:8a06bdb27c21d9177c4cc4d01ae0013d5e35c73466587536174120bb368b2445","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:242c5d565900091c2cf94a3d5525d2de099cad11e58238fce17558da98a9da5d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":115266573},{"digest":"sha256:f0f97016fb12c736e2b2854c567c4020620205ce50c3c5f5513ae151de385520","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19007},{"digest":"sha256:ca102eb59e0eb094f714b42cebd5a63a12dd83bea4de64f34f8682ff96f66a92","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:13930ab5cb14dd8cb804d951d341d54a3df5d9b4700545c3b9e60d8cbcb9d768","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:04d6f1f64405f4ef0b1742cd875f748658159e2ab86ec4ee2c59564bdf2e7d99","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":184}],"base_manifest":"sha256:3b0ef735388b2cb097fc29b8bb421d86d57d0ddbe7aa1fbd6493e06d65028503","config":{"digest":"sha256:92e150fa31dd82dea4d58e6cd7b1512e70bb351e6a1257c150f1bbedfbd65b30","mediaType":"application/vnd.oci.image.config.v1+json","size":9077},"diffids":["sha256:75c137aedfb2760f88629236cb7b797630aed0c3d91d626d1d1bb694878fc2ba","sha256:4d0273c37bdc514fffff95149ce8785621655581d2c069a31cf3038e08c308fa","sha256:364b86e7bc378a980468461c9c7fa8f825d173bbd7b512ad62757fee133eb7e6","sha256:81000a837ae268cccacb50c4ac69341aa6eaf11dbc1baba83ebb829c87299ae2","sha256:d948599f0e747cf5ceeb3302b4a67fde5edd06abbe9f61fd4d4e2fe4e4980294","sha256:26a545bd361b13e34447f803d18a6244c5bfcbb929135528c39d55c90e22d75b","sha256:7ca201ad0f726c7eaf249399e04994c30e26d3c9e06e43d6b371e3b25f8630bc","sha256:2343fb8f16ceba7c1a809c8517142814afe99462036a7aa83ef784bbb3312ad4","sha256:ac355b2037545737428ed497d5706127f23722edfa2f5f6d9ac7a75fd30d75c6","sha256:f6411fe3e305ae3d7f151e53dbfc5898a85c502f7f82038dad964014ffc586d4"],"gosu":{"sha":"sha256:86bd20d592c068496471b8fc64711df9bdbb3ec2b3414ca06a3506709d47e527"},"lane":"pg18-a324","layers":[{"digest":"sha256:7b229517ed222597277036d94892173207d01a731ab3a88eeb1de2e963a2c788","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":3853109},{"digest":"sha256:9b7e1e6003c93d7d6d29ceddd88f54da5af3ef40c9a7c117ba25feeddefdde90","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":969},{"digest":"sha256:c636fe474156f1a3e19326edfd3bcc4dbdf4ce2ef649704ae14929fd948977c5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":900002},{"digest":"sha256:8a06bdb27c21d9177c4cc4d01ae0013d5e35c73466587536174120bb368b2445","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":116},{"digest":"sha256:242c5d565900091c2cf94a3d5525d2de099cad11e58238fce17558da98a9da5d","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":115266573},{"digest":"sha256:f0f97016fb12c736e2b2854c567c4020620205ce50c3c5f5513ae151de385520","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":19007},{"digest":"sha256:ca102eb59e0eb094f714b42cebd5a63a12dd83bea4de64f34f8682ff96f66a92","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":129},{"digest":"sha256:13930ab5cb14dd8cb804d951d341d54a3df5d9b4700545c3b9e60d8cbcb9d768","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":6110},{"digest":"sha256:04d6f1f64405f4ef0b1742cd875f748658159e2ab86ec4ee2c59564bdf2e7d99","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":184},{"digest":"sha256:13ac788cf71acf378bedad56dfa3a29bbae2d3d84e9852b58c96d4ca3d7634c5","mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":7064185}],"manifest":"sha256:02cd272265ed049c9519e778ddc8474fcbad5931eaef2d0dcf942e5420d599ff","manifest_size":2189,"release":"HOLD","tag":"palaco-go13-pg18-a324:resolution052-offline"},"packages":{"brotli-libs":{"arch":"x86_64","bytes":429435,"sha":"sha256:62a7e37e43bbfc1f8525a00ad2125fd5897135dc93b849733884cb78ffd8e26c","version":"1.2.1-r0"},"busybox":{"arch":"x86_64","bytes":505165,"sha":"sha256:a3b1ce37f7196f6996a01815b530cbabbef2240880d453302b5a6e5bc9f24dc2","version":"1.37.0-r35"},"busybox-binsh":{"arch":"noarch","bytes":1567,"sha":"sha256:be137b9cc3e728ce2535d1f32eaeb7700865e7595562c61a2962913e21bf7b6e","version":"1.37.0-r35"},"krb5-libs":{"arch":"x86_64","bytes":767566,"sha":"sha256:3a900c49c9e56dd4350f53cc8bf906b7d92aaa95b7f7467d677329bce8dd01c5","version":"1.22.5-r0"},"libcrypto3":{"arch":"x86_64","bytes":1981271,"sha":"sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817","version":"3.5.10-r0"},"libcurl":{"arch":"x86_64","bytes":364567,"sha":"sha256:1f70ca404818805a6465b615bbfe84ef861488a963d7e630108ebd7fbaa51665","version":"8.23.0-r0"},"libssl3":{"arch":"x86_64","bytes":383411,"sha":"sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4","version":"3.5.10-r0"},"libxml2":{"arch":"x86_64","bytes":495894,"sha":"sha256:b7d56295eab909875e724992b53ccc242fa792b40d682f303595f958a97b0224","version":"2.13.9-r5"},"libxslt":{"arch":"x86_64","bytes":129876,"sha":"sha256:40e6cc7d09ce1e69421c2b37e1da4e9afef486843f21c3a79339cd6d93c1c617","version":"1.1.43-r4"},"ssl_client":{"arch":"x86_64","bytes":4685,"sha":"sha256:80d68aab6e9dbab419e3c0b1db4ad09ba3bd383fcb70661508fc2f1a2625bbcf","version":"1.37.0-r35"}},"previous":{"blockers":0,"counts":{"CRITICAL":0,"HIGH":0,"LOW":1,"MEDIUM":1,"UNKNOWN":0},"findings":[{"fixed":"0.44.0","id":"CVE-2026-39824","installed":"v0.1.0","package":"golang.org/x/sys","severity":"LOW","source":"govulndb","status":"fixed","target":["lang-pkgs","gobinary","usr/local/bin/gosu"]},{"fixed":"1.4-r0","id":"CVE-2026-4738","installed":"1.3.2-r1","package":"zlib","severity":"MEDIUM","source":"alpine","status":"fixed","target":["os-pkgs","alpine","alpine-os"]}],"inventory":[{"arch":"","name":"github.com/moby/sys/user","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.4.1"},{"arch":"","name":"github.com/tianon/gosu","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":null},{"arch":"","name":"golang.org/x/sys","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v0.1.0"},{"arch":"","name":"stdlib","target":["lang-pkgs","gobinary","usr/local/bin/gosu"],"version":"v1.27.5"},{"arch":"noarch","name":".postgresql-rundeps","target":["os-pkgs","alpine","alpine-os"],"version":"20261021.225639"},{"arch":"noarch","name":"busybox-binsh","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r35"},{"arch":"x86_64","name":"alpine-baselayout","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r1"},{"arch":"x86_64","name":"alpine-baselayout-data","target":["os-pkgs","alpine","alpine-os"],"version":"3.7.2-r1"},{"arch":"x86_64","name":"alpine-keys","target":["os-pkgs","alpine","alpine-os"],"version":"2.6-r0"},{"arch":"x86_64","name":"alpine-release","target":["os-pkgs","alpine","alpine-os"],"version":"3.24.3-r0"},{"arch":"x86_64","name":"apk-tools","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"bash","target":["os-pkgs","alpine","alpine-os"],"version":"5.3.9-r1"},{"arch":"x86_64","name":"brotli-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.1-r0"},{"arch":"x86_64","name":"busybox","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r35"},{"arch":"x86_64","name":"c-ares","target":["os-pkgs","alpine","alpine-os"],"version":"1.34.9-r0"},{"arch":"x86_64","name":"ca-certificates-bundle","target":["os-pkgs","alpine","alpine-os"],"version":"20261020-r0"},{"arch":"x86_64","name":"gdbm","target":["os-pkgs","alpine","alpine-os"],"version":"1.26-r0"},{"arch":"x86_64","name":"icu-data-full","target":["os-pkgs","alpine","alpine-os"],"version":"78.1-r0"},{"arch":"x86_64","name":"icu-libs","target":["os-pkgs","alpine","alpine-os"],"version":"78.1-r0"},{"arch":"x86_64","name":"keyutils-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.6.3-r4"},{"arch":"x86_64","name":"krb5-conf","target":["os-pkgs","alpine","alpine-os"],"version":"1.0-r2"},{"arch":"x86_64","name":"krb5-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.22.5-r0"},{"arch":"x86_64","name":"libapk","target":["os-pkgs","alpine","alpine-os"],"version":"3.0.8-r0"},{"arch":"x86_64","name":"libcom_err","target":["os-pkgs","alpine","alpine-os"],"version":"1.47.4-r0"},{"arch":"x86_64","name":"libcrypto3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libcurl","target":["os-pkgs","alpine","alpine-os"],"version":"8.23.0-r0"},{"arch":"x86_64","name":"libedit","target":["os-pkgs","alpine","alpine-os"],"version":"20260508.3.1-r1"},{"arch":"x86_64","name":"libffi","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.2-r1"},{"arch":"x86_64","name":"libgcc","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r5"},{"arch":"x86_64","name":"libidn2","target":["os-pkgs","alpine","alpine-os"],"version":"2.3.8-r0"},{"arch":"x86_64","name":"libldap","target":["os-pkgs","alpine","alpine-os"],"version":"2.6.15-r0"},{"arch":"x86_64","name":"libncursesw","target":["os-pkgs","alpine","alpine-os"],"version":"6.6_p20260516-r0"},{"arch":"x86_64","name":"libpsl","target":["os-pkgs","alpine","alpine-os"],"version":"0.21.5-r3"},{"arch":"x86_64","name":"libsasl","target":["os-pkgs","alpine","alpine-os"],"version":"2.1.28-r9"},{"arch":"x86_64","name":"libssl3","target":["os-pkgs","alpine","alpine-os"],"version":"3.5.10-r0"},{"arch":"x86_64","name":"libstdc++","target":["os-pkgs","alpine","alpine-os"],"version":"15.2.0-r5"},{"arch":"x86_64","name":"libunistring","target":["os-pkgs","alpine","alpine-os"],"version":"1.4.2-r0"},{"arch":"x86_64","name":"liburing","target":["os-pkgs","alpine","alpine-os"],"version":"2.14-r0"},{"arch":"x86_64","name":"libuuid","target":["os-pkgs","alpine","alpine-os"],"version":"2.42.3-r1"},{"arch":"x86_64","name":"libverto","target":["os-pkgs","alpine","alpine-os"],"version":"0.3.2-r2"},{"arch":"x86_64","name":"libxml2","target":["os-pkgs","alpine","alpine-os"],"version":"2.13.9-r5"},{"arch":"x86_64","name":"libxslt","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.43-r4"},{"arch":"x86_64","name":"llvm21-libs","target":["os-pkgs","alpine","alpine-os"],"version":"21.1.8-r1"},{"arch":"x86_64","name":"lz4-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.10.0-r1"},{"arch":"x86_64","name":"musl","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.6-r3"},{"arch":"x86_64","name":"musl-utils","target":["os-pkgs","alpine","alpine-os"],"version":"1.2.6-r3"},{"arch":"x86_64","name":"ncurses-terminfo-base","target":["os-pkgs","alpine","alpine-os"],"version":"6.6_p20260516-r0"},{"arch":"x86_64","name":"nghttp2-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.70.0-r0"},{"arch":"x86_64","name":"nss_wrapper","target":["os-pkgs","alpine","alpine-os"],"version":"1.1.12-r1"},{"arch":"x86_64","name":"readline","target":["os-pkgs","alpine","alpine-os"],"version":"8.3.3-r1"},{"arch":"x86_64","name":"scanelf","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.9-r1"},{"arch":"x86_64","name":"ssl_client","target":["os-pkgs","alpine","alpine-os"],"version":"1.37.0-r35"},{"arch":"x86_64","name":"tzdata","target":["os-pkgs","alpine","alpine-os"],"version":"2026e-r0"},{"arch":"x86_64","name":"xz-libs","target":["os-pkgs","alpine","alpine-os"],"version":"5.8.4-r0"},{"arch":"x86_64","name":"zlib","target":["os-pkgs","alpine","alpine-os"],"version":"1.3.2-r1"},{"arch":"x86_64","name":"zstd","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"},{"arch":"x86_64","name":"zstd-libs","target":["os-pkgs","alpine","alpine-os"],"version":"1.5.7-r2"}]},"previous_db_sha256":"6d344b2fc8d7d76c7ef3bf17898cbe2de716dbedc51fe0137f2ec6ba58f22e31","transport":{"archive_bytes":127139840,"archive_sha256":"sha256:0e7878501576b0c0da4116d650b40aafea02c681ffa568f0ea12edbc69eba019"}}
+
+    env:
+      LANE: ${{ matrix.lane }}
+      PLAN: ${{ matrix.plan }}
+    steps:
+      - name: Acquire exact immutable prior image and current custody ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUSTODY_ID: ${{ needs.custody.outputs.artifact_id }}
+          CUSTODY_DIGEST: ${{ needs.custody.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          printf 'HOLD / DENY\n' > evidence/authorization.txt
+          printf '%s\n' "$GITHUB_SHA" > evidence/source-commit.txt
+          printf '%s\n' "$GITHUB_RUN_ID" > evidence/source-run.txt
+          printf '%s\n' "$GITHUB_RUN_ATTEMPT" > evidence/source-attempt.txt
+          printf '%s\n' "$LANE" > evidence/lane.txt
+          printf '%s\n' "$PLAN" > plan.json
+          cp plan.json evidence/input-plan.json
+          id=$(python3 -c 'import json;print(json.load(open("plan.json"))["archive"]["id"])')
+          [[ "$CUSTODY_ID" =~ ^[0-9]+$ ]]
+          [[ "$CUSTODY_DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]]
+          fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --max-filesize 1073741824 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" -o "$2"; }
+          fetch "$id" prior052.zip
+          fetch "$CUSTODY_ID" custody.zip
+          printf 'sha256:%s\n' "${CUSTODY_DIGEST#sha256:}" > evidence/custody-zip-digest.txt
+          printf '%s\n' "$CUSTODY_ID" > evidence/custody-artifact-id.txt
+
+      - name: Verify source bytes and execute two offline scans
+        shell: bash
+        run: |
+          cat > candidate050.py <<'PALACO053FILE'
+          """Offline-input and candidate image contract verifier; no release authority."""
+          import hashlib,io,json,re,stat,tarfile,zipfile,sys
+          from pathlib import Path
+          MAXZIP=32*1024**2
+          def need(ok,msg):
+              if not ok:raise ValueError(msg)
+          def sha(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
+          def json_load(p):return json.loads(Path(p).read_text())
+          def blob(b,n,h):need(len(b)==n and sha(b)==h,'exact byte identity')
+          def unpack(path,a):
+              raw=Path(path).read_bytes();blob(raw,a['size'],a['sha'])
+              files={};seen=set()
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  rows=z.infolist();need(len(rows)<=200 and sum(r.file_size for r in rows)<=128*1024**2,'ZIP bounds')
+                  for r in rows:
+                      n=r.filename
+                      need(n not in seen and not r.flag_bits&1,'duplicate/encrypted ZIP');seen.add(n)
+                      need(re.fullmatch(r'[A-Za-z0-9@+_.-]+(?:/[A-Za-z0-9@+_.-]+)*/?',n) and all(t not in ('.','..') for t in n.rstrip('/').split('/')),'ZIP path')
+                      if r.is_dir():continue
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG),'ZIP nonregular')
+                      files[n]=z.read(r)
+              checked=set()
+              for line in files['SHA256SUMS'].decode().splitlines():
+                  m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9@+_./-]+)',line);need(m is not None,'manifest syntax')
+                  h,n=m.groups();need(n in files and n not in checked and n!='SHA256SUMS' and sha(files[n])[7:]==h,'manifest byte binding');checked.add(n)
+              need(checked==set(files)-{'SHA256SUMS'},'manifest coverage')
+              for k,v in [('source-commit.txt',a['commit']),('source-run.txt',str(a['run'])),('source-attempt.txt',str(a['attempt'])),('lane.txt',a['lane']),('authorization.txt','HOLD / DENY')]:
+                  need(files[k]==(v+'\n').encode(),'prior run identity')
+              return files
+
+          def stage(p,apkzip,gosuzip,out):
+              af=unpack(apkzip,p['anchor']);gf=unpack(gosuzip,p['gosu']['anchor'])
+              expected=set();entries={}
+              for pkg, v in p['packages'].items():
+                  n=f'{pkg}-{v["version"]}.apk'
+                  need(re.fullmatch(r'[a-z0-9+_.-]+\.apk',n),'package filename')
+                  b=af['apks/'+n];blob(b,v['bytes'],v['sha']);expected.add('apks/'+n);entries[n]=b
+              need(expected=={n for n in af if n.startswith('apks/')},'unexpected APK')
+              need({k[5:]:sha(v) for k,v in af.items() if k.startswith('keys/')}==p['keys'],'prior key inventory')
+              g=gf['gosu'];blob(g,p['gosu']['bytes'],p['gosu']['sha']);entries['gosu']=g
+              out=Path(out);out.mkdir(exist_ok=False);(out/'apks').mkdir();(out/'keys').mkdir()
+              for n,b in entries.items():(out/('apks/'+n if n.endswith('.apk') else n)).write_bytes(b)
+              for k in p['keys']:(out/'keys'/k).write_bytes(af['keys/'+k])
+              return {'state':'EXACT_ACQUIRED_BYTES_STAGED','apk_count':len(expected),'release':'HOLD','authorization':'DENY'}
+
+          def inspect_base(p,i):
+              root=p['image'].split('@')[1]
+              need(i['Os']=='linux' and i['Architecture']=='amd64','base platform')
+              need(i['Id'] in (root,p['platform_manifest'],p['config']),'base object identity')
+              need(any(x in i['RepoDigests'] for x in ('postgres@'+root,'docker.io/library/postgres@'+root,'library/postgres@'+root)),'base repository digest')
+              need(i['RootFS']['Layers']==p['diffids'],'base DiffIDs')
+
+          def installed(raw):
+              rows={}
+              for block in raw.decode().strip().split('\n\n'):
+                  fields={}
+                  for ln in block.splitlines():
+                      if ln[:2] in ('P:','V:','A:'):
+                          need(ln[0] not in fields,'duplicate APK identity');fields[ln[0]]=ln[2:]
+                  need(set(fields)=={'P','V','A'} and fields['P'] not in rows,'invalid APK inventory')
+                  rows[fields['P']]=(fields['V'],fields['A'])
+              return rows
+
+          def compare_packages(p,b,c):
+              before,after=installed(b),installed(c)
+              need(set(before)==set(after),'unexpected addition/removal')
+              delta={k for k in before if before[k]!=after[k]}
+              need(delta==set(p['packages']),'unexpected or missing package changes')
+              for k,v in p['packages'].items():
+                  need(after[k][0]==v['version'] and after[k][1]==v['arch'] and before[k][1] in ('x86_64','noarch'),'installed package exact version or architecture')
+              return {'before_count':len(before),'after_count':len(after),'changes':{k:{'before':before[k][0],'after':after[k][0],'before_arch':before[k][1],'after_arch':after[k][1]} for k in sorted(delta)}}
+
+          CONFIG_FIELDS=('User','Env','Entrypoint','Cmd','WorkingDir','Volumes','ExposedPorts','StopSignal','Healthcheck','Labels','OnBuild','Shell')
+          def inspect_candidate(p,b,c):
+              inspect_base(p,b)
+              need(c['Os']=='linux' and c['Architecture']=='amd64','candidate platform')
+              layers=c['RootFS']['Layers'];need(layers[:len(p['diffids'])]==p['diffids'] and len(layers)==len(p['diffids'])+1,'candidate layer ancestry')
+              for k in CONFIG_FIELDS:need(b['Config'].get(k)==c['Config'].get(k),'runtime config changed: '+k)
+              return layers
+
+          def export_config(path,tag,inspect):
+              with tarfile.open(path,'r:') as t:
+                  members=t.getmembers();need(len(members)<500 and len({m.name for m in members})==len(members),'image archive member bound')
+                  def read(n,limit=8*1024**2):
+                      x=t.getmember(n);need(x.isfile() and x.size<=limit,'image metadata member');return t.extractfile(x).read()
+                  m=json.loads(read('manifest.json'));need(type(m) is list and len(m)==1 and m[0].get('RepoTags')==[tag],'export exact tag')
+                  name=m[0]['Config'];need(re.fullmatch(r'(?:blobs/sha256/)?[a-f0-9]{64}(?:\.json)?',name),'config member name')
+                  raw=read(name);digest=sha(raw);need(name.rsplit('/',1)[-1].removesuffix('.json')==digest[7:],'export config bytes')
+                  config=json.loads(raw);need(config['architecture']=='amd64' and config['os']=='linux' and config['rootfs']['diff_ids']==inspect['RootFS']['Layers'],'export config/platform')
+                  need(len(m[0]['Layers'])==len(inspect['RootFS']['Layers']),'export layer count')
+                  # Docker may expose a config ID or the manifest ID. In the latter case
+                  # bind the manifest object's exact bytes to the config and layer descriptors.
+                  if inspect['Id']!=digest:
+                      ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'inspect digest')
+                      mr=read('blobs/sha256/'+ident[7:]);need(sha(mr)==ident,'inspect manifest bytes')
+                      md=json.loads(mr);need(md['config']['digest']==digest and md['config']['size']==len(raw),'manifest config binding')
+                      need(len(md['layers'])==len(m[0]['Layers']),'manifest layer count')
+                  return raw
+
+          def scan_summary(p,config,scan):
+              need(scan.get('SchemaVersion')==2,'scanner schema')
+              m=scan['Metadata'];cfg=json.loads(config);diffids=cfg['rootfs']['diff_ids']
+              need(m['DiffIDs']==diffids,'scan DiffID mismatch')
+              need(m['ImageID']==sha(config),'scan config ID mismatch')
+              observed=m['ImageConfig'];expect=json.loads(config)
+              # Trivy serializes history timestamps to seconds in known 048 reports.
+              for a,b in zip(expect.get('history',[]),observed.get('history',[])):
+                  t=a.get('created')
+                  if type(t) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z',t) and b.get('created')==t.split('.')[0]+'Z':a['created']=b['created']
+              need(expect==observed,'scanner config projection')
+              need(scan.get('Trivy',{}).get('Version')=='0.76.0','scanner version')
+              res=scan['Results'];need(type(res) is list and res,'scanner results')
+              os_rows=[r for r in res if r.get('Class')=='os-pkgs' and r.get('Type')=='alpine']
+              need(len(os_rows)==1,'Alpine scan inventory')
+              pkgs=os_rows[0].get('Packages');need(type(pkgs) is list,'scanner package inventory absent')
+              for k,v in p['packages'].items():
+                  hits=[q for q in pkgs if q.get('Name')==k];need(len(hits)==1 and hits[0].get('Version')==v['version'],'scanner installed version: '+k)
+              counts={k:0 for k in ('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')};gosu=[]
+              for row in res:
+                  for v in row.get('Vulnerabilities') or []:
+                      sev=v['Severity'];need(sev in counts,'unknown severity label');counts[sev]+=1
+                      if row.get('Target')=='usr/local/bin/gosu' and sev in ('CRITICAL','HIGH','UNKNOWN'):gosu.append(v['VulnerabilityID'])
+              return {'counts':counts,'blocking_count':sum(counts[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'gosu_blocking_count':len(gosu),'release':'HOLD','authorization':'DENY'}
+
+          def main():
+              op=sys.argv[1];p=json_load('plan.json');ev=Path('evidence')
+              if op=='stage':
+                  r=stage(p,'apk.zip','gosu.zip','context/inputs')
+              elif op=='base':
+                  inspect_base(p,json_load(ev/'base-inspect.json')[0]);r={'base_verified':True}
+              elif op=='candidate':
+                  b=json_load(ev/'base-inspect.json')[0];c=json_load(ev/'candidate-inspect.json')[0]
+                  layers=inspect_candidate(p,b,c)
+                  r=compare_packages(p,(ev/'base-installed.txt').read_bytes(),(ev/'candidate-installed.txt').read_bytes())
+                  need((ev/'candidate-gosu-sha256.txt').read_text().split()[0]==p['gosu']['sha'][7:],'installed gosu bytes')
+                  need((ev/'base-entrypoint-sha256.txt').read_bytes()==(ev/'candidate-entrypoint-sha256.txt').read_bytes(),'entrypoint changed')
+                  need((ev/'base-postgres-version.txt').read_bytes()==(ev/'candidate-postgres-version.txt').read_bytes(),'postgres version changed')
+                  need((ev/'base-psql-version.txt').read_bytes()==(ev/'candidate-psql-version.txt').read_bytes(),'psql version changed')
+                  need(b'not found' not in (ev/'candidate-ldd.txt').read_bytes() and (ev/'candidate-ldd.txt').stat().st_size>0,'unresolved postgres linkage')
+                  raw=export_config('candidate-image.tar',sys.argv[2],c);(ev/'candidate-config.json').write_bytes(raw)
+                  r.update(config_digest=sha(raw),diffids=layers,candidate_tag=sys.argv[2],state='OFFLINE_INSTALL_CONTRACT_VERIFIED')
+              elif op=='scan':
+                  r=scan_summary(p,(ev/'candidate-config.json').read_bytes(),json_load(ev/'scan.json'))
+              else:raise ValueError('operation')
+              r.update(release='HOLD',authorization='DENY')
+              (ev/(op+'-receipt.json')).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          if __name__=='__main__':main()
+          PALACO053FILE
+          cp candidate050.py evidence/candidate050.py
+          cat > custody051.py <<'PALACO053FILE'
+          """Preserve new candidate manifest, raw added-layer payload and verify all DiffIDs on runner."""
+          import hashlib,io,tarfile,gzip,json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX_META=8*1024**2
+          MAX_LAYER=1024**3
+          MAX_EXPANDED=2*1024**3
+
+          def digest_stream(f,max_size):
+              h=hashlib.sha256();n=0
+              for b in iter(lambda:f.read(1024*1024),b''):
+                  n+=len(b);need(n<=max_size,'stream bound');h.update(b)
+              return 'sha256:'+h.hexdigest(),n
+
+          def verify_payload(raw,desc,diff):
+              need(type(raw) is bytes and 0<len(raw)<=MAX_LAYER,'layer size')
+              actual=sha(raw)
+              if actual==desc['digest']:
+                  need(len(raw)==desc['size'],'descriptor size')
+                  stream=io.BytesIO(raw)
+                  if desc['mediaType'].endswith(('+gzip','.gzip')):stream=gzip.GzipFile(fileobj=stream)
+                  else:need(desc['mediaType'].endswith('.tar'),'compression type')
+                  result,n=digest_stream(stream,MAX_EXPANDED);need(result==diff,'layer DiffID')
+                  exact=True
+              else:
+                  need(actual==diff,'layer digest mismatch');n=len(raw);exact=False
+              return {'raw_digest':actual,'diffid':diff,'bytes':len(raw),'expanded_bytes':n,'descriptor_payload_exact':exact}
+
+          def custody(path,tag,inspect,config,p,out):
+              need(path.stat().st_size<=MAX_EXPANDED,'tar size')
+              with tarfile.open(path,'r:') as tar:
+                  rows=tar.getmembers();need(len(rows)<=1024 and len({m.name for m in rows})==len(rows),'archive member bounds')
+                  def read(n,limit=MAX_META):
+                      m=tar.getmember(n);need(m.isfile() and 0<m.size<=limit,'archive file bound')
+                      b=tar.extractfile(m).read();need(len(b)==m.size,'archive read');return b
+                  compat=read('manifest.json');m=json.loads(compat);need(len(m)==1 and m[0]['RepoTags']==[tag],'tag binding')
+                  c=m[0];need(read(c['Config'])==config,'config identity')
+                  layers=json.loads(config)['rootfs']['diff_ids'];need(layers==inspect['RootFS']['Layers'] and layers[:-1]==p['diffids'],'ancestry')
+                  ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'manifest ID')
+                  manifest=read('blobs/sha256/'+ident[7:]);need(sha(manifest)==ident,'manifest raw bytes')
+                  md=json.loads(manifest);need(md['schemaVersion']==2 and md['config']['digest']==sha(config) and md['config']['size']==len(config),'manifest config')
+                  descs=md['layers'];paths=c['Layers'];need(len(descs)==len(paths)==len(layers),'layer count')
+                  index=read('index.json');idx=json.loads(index)
+                  # Docker export index may point at manifest directly (selected platform).
+                  need(any(d.get('digest')==ident and d.get('size')==len(manifest) for d in idx['manifests']),'index manifest binding')
+                  receipts=[]
+                  for j,(d,n,diff) in enumerate(zip(descs,paths,layers)):
+                      need(n in ('blobs/sha256/'+d['digest'][7:],'blobs/sha256/'+diff[7:]),'layer member path')
+                      raw=read(n,MAX_LAYER)
+                      r=verify_payload(raw,d,diff);need(n.endswith(r['raw_digest'][7:]),'layer path digest')
+                      receipts.append(r)
+                      if j==len(layers)-1:(out/'delta-layer.blob').write_bytes(raw)
+                  (out/'candidate-manifest.json').write_bytes(manifest)
+                  (out/'candidate-index.json').write_bytes(index)
+                  (out/'candidate-save-manifest.json').write_bytes(compat)
+              receipt={'state':'DELTA_AND_MANIFEST_RETAINED','candidate_manifest':ident,'config_digest':sha(config),'base_diffids':p['diffids'],'layers':receipts,'release':'HOLD','authorization':'DENY'}
+              (out/'custody-receipt.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+              return receipt
+          if __name__=='__main__':
+              ev=Path('evidence')
+              custody(Path('candidate-image.tar'),sys.argv[1],json.loads((ev/'candidate-inspect.json').read_text())[0],(ev/'candidate-config.json').read_bytes(),json.loads(Path('plan.json').read_text()),ev)
+          PALACO053FILE
+          cp custody051.py evidence/custody051.py
+          cat > reconstruct052.py <<'PALACO053FILE'
+          """Exact platform-level OCI reconstruction. No image build, extraction or release."""
+          import hashlib,io,json,re,tarfile,sys
+          from pathlib import Path
+          from candidate050 import need,sha,unpack
+          from custody051 import verify_payload,digest_stream
+          MAX_ARCHIVE=1024**3
+          MAX_META=8*1024**2
+          PLATFORM={'architecture':'amd64','os':'linux'}
+          def path(d):
+              need(type(d) is str and re.fullmatch(r'sha256:[0-9a-f]{64}',d),'digest syntax')
+              return 'blobs/sha256/'+d[7:]
+          def exact(raw,d,size):
+              need(len(raw)==size and sha(raw)==d,'exact descriptor bytes')
+          def jbytes(obj):return json.dumps(obj,sort_keys=True,separators=(',',':')).encode()
+          def archive_digest(f):
+              with open(f,'rb') as s:return digest_stream(s,MAX_ARCHIVE)
+          def members(t):
+              m=t.getmembers()
+              need(len(m)<=1024 and len({x.name for x in m})==len(m),'tar member inventory')
+              return {x.name:x for x in m}
+          def read(t,rows,n,limit):
+              m=rows[n];need(m.isfile() and 0<m.size<=limit,'tar regular member and bound')
+              raw=t.extractfile(m).read();need(len(raw)==m.size,'tar member length')
+              return raw
+          def validate_plan(p):
+              need(p['release']=='HOLD' and p['authorization']=='DENY','authority')
+              need(p['lane'] in ('pg17-a323','pg17-a324','pg18-a323','pg18-a324') and p['tag']==f"palaco-go13-{p['lane']}:resolution052-offline",'lane/tag')
+              need(len(p['layers'])==len(p['diffids'])==len(p['base_layers'])+1 and p['base_layers']==p['layers'][:-1],'ordered base lineage')
+              for d in p['layers']:
+                  path(d['digest']);need(type(d['size']) is int and 0<d['size']<=MAX_ARCHIVE and d['mediaType']=='application/vnd.oci.image.layer.v1.tar+gzip','compressed descriptor')
+              for d in p['diffids']:path(d)
+          def check_meta(p,manifest,config):
+              exact(manifest,p['manifest'],p['manifest_size'])
+              exact(config,p['config']['digest'],p['config']['size'])
+              m=json.loads(manifest);c=json.loads(config)
+              need(m['schemaVersion']==2 and m['mediaType']=='application/vnd.oci.image.manifest.v1+json' and m['layers']==p['layers'] and m['config']==p['config'],'candidate manifest contract')
+              need(c['architecture']=='amd64' and c['os']=='linux' and c['rootfs']['type']=='layers' and c['rootfs']['diff_ids']==p['diffids'],'candidate config contract')
+          def idx(p):
+              tag=p['tag']
+              return {'schemaVersion':2,'mediaType':'application/vnd.oci.image.index.v1+json','manifests':[{'mediaType':'application/vnd.oci.image.manifest.v1+json','digest':p['manifest'],'size':p['manifest_size'],'annotations':{'io.containerd.image.name':'docker.io/library/'+tag,'org.opencontainers.image.ref.name':tag.split(':')[1]},'platform':PLATFORM}]}
+          def compat(p):
+              return [{'Config':path(p['config']['digest']),'RepoTags':[p['tag']],'Layers':[path(x['digest']) for x in p['layers']]}]
+          def payload(raw,d,diff):
+              r=verify_payload(raw,d,diff)
+              need(r['descriptor_payload_exact'] and r['raw_digest']==d['digest'] and r['bytes']==d['size'],'compressed blob required')
+              return r
+          def add(t,n,b):
+              m=tarfile.TarInfo(n);m.size=len(b);m.mode=0o644;m.mtime=0;m.uid=m.gid=0
+              t.addfile(m,io.BytesIO(b))
+          def assemble(p,source,base,out):
+              validate_plan(p)
+              f=unpack(source,p['anchor'])
+              manifest=f['candidate-manifest.json'];config=f['candidate-config.json'];delta=f['delta-layer.blob']
+              check_meta(p,manifest,config);payload(delta,p['layers'][-1],p['diffids'][-1])
+              need(Path(base).stat().st_size<=MAX_ARCHIVE,'base archive size')
+              dest=Path(out);tmp=dest.with_suffix('.partial')
+              need(not dest.exists() and not tmp.exists(),'no overwrite')
+              try:
+                  with tarfile.open(base,'r:') as bt,tarfile.open(tmp,'x:',format=tarfile.USTAR_FORMAT) as t:
+                      rows=members(bt)
+                      bm=read(bt,rows,path(p['base_manifest']),MAX_META)
+                      need(sha(bm)==p['base_manifest'],'original base manifest bytes')
+                      b=json.loads(bm);need(b['layers']==p['base_layers'] and b['config']['digest']==p['base_config'],'base manifest descriptors')
+                      bc=read(bt,rows,path(p['base_config']),MAX_META)
+                      exact(bc,p['base_config'],b['config']['size'])
+                      need(json.loads(bc)['rootfs']['diff_ids']==p['diffids'][:-1],'base DiffIDs')
+                      add(t,'oci-layout',jbytes({'imageLayoutVersion':'1.0.0'}))
+                      add(t,'index.json',jbytes(idx(p)));add(t,'manifest.json',jbytes(compat(p)))
+                      add(t,path(p['manifest']),manifest);add(t,path(p['config']['digest']),config)
+                      seen=set()
+                      for i,(d,diff) in enumerate(zip(p['layers'],p['diffids'])):
+                          n=path(d['digest']);raw=delta if i==len(p['base_layers']) else read(bt,rows,n,d['size'])
+                          payload(raw,d,diff)
+                          if n not in seen:add(t,n,raw);seen.add(n)
+                  verify(p,tmp)
+                  tmp.rename(dest)
+              except BaseException:
+                  tmp.unlink(missing_ok=True);raise
+              return verify(p,dest)
+          def verify(p,archive,export=False):
+              validate_plan(p);h,size=archive_digest(archive)
+              with tarfile.open(archive,'r:') as t:
+                  rows=members(t)
+                  md=read(t,rows,path(p['manifest']),MAX_META);cfg=read(t,rows,path(p['config']['digest']),MAX_META);check_meta(p,md,cfg)
+                  index=json.loads(read(t,rows,'index.json',MAX_META))
+                  need(json.loads(read(t,rows,'oci-layout',MAX_META))=={'imageLayoutVersion':'1.0.0'},'layout')
+                  if export:
+                      need(len(index['manifests'])==1,'re-export index count')
+                      entry=index['manifests'][0]
+                      need(all(entry.get(k)==v for k,v in idx(p)['manifests'][0].items() if k not in ('annotations','platform')),'re-export selected manifest descriptor')
+                      # A local single-manifest store can omit optional platform on the index.
+                      # The exact config above already binds architecture and OS.
+                      need(entry.get('platform',PLATFORM)==PLATFORM,'re-export platform')
+                  else:
+                      need(index==idx(p),'transport index')
+                      need(set(rows)=={'oci-layout','index.json','manifest.json',path(p['manifest']),path(p['config']['digest'])}|{path(d['digest']) for d in p['layers']},'transport member set')
+                  need(json.loads(read(t,rows,'manifest.json',MAX_META))==compat(p),'compatibility manifest')
+                  receipts=[]
+                  for d,diff in zip(p['layers'],p['diffids']):
+                      raw=read(t,rows,path(d['digest']),d['size']);receipts.append(payload(raw,d,diff))
+              return {'state':'EXACT_PLATFORM_IMAGE_VERIFIED','lane':p['lane'],'archive_sha256':h,'archive_bytes':size,'manifest':p['manifest'],'config':p['config']['digest'],'layers':receipts,'transport_index_is_original_build_index':False,'release':'HOLD','authorization':'DENY'}
+          def check_inspect(p,inspect):
+              i=inspect[0];d=i['Descriptor']
+              need(i['Id']==p['manifest']==d['digest'] and d['size']==p['manifest_size'] and d['mediaType']=='application/vnd.oci.image.manifest.v1+json','loaded selected manifest')
+              need(i['Os']=='linux' and i['Architecture']=='amd64' and i['RootFS']['Layers']==p['diffids'],'loaded platform and DiffIDs')
+              need(p['tag'] in i['RepoTags'],'loaded local tag')
+          if __name__=='__main__':
+              p=json.loads(Path(sys.argv[2]).read_text())
+              mode=sys.argv[1]
+              if mode=='assemble':r=assemble(p,*sys.argv[3:6])
+              elif mode=='verify':r=verify(p,sys.argv[3],export='--export' in sys.argv[4:])
+              elif mode=='inspect':check_inspect(p,json.loads(Path(sys.argv[3]).read_text()));r={'state':'LOADED_SELECTED_MANIFEST_MATCH','manifest':p['manifest'],'authorization':'DENY','release':'HOLD'}
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO053FILE
+          cp reconstruct052.py evidence/reconstruct052.py
+          cat > custody053.py <<'PALACO053FILE'
+          """Public-source scanner and vulnerability DB custody. Byte identity, not authorization."""
+          import hashlib,json,os,re,stat,tarfile,zipfile,sys,shutil
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX=4*1024**3
+          RELEASE='v0.76.0'
+          ASSET='trivy_0.76.0_Linux-64bit.tar.gz'
+          CHECKS='trivy_0.76.0_checksums.txt'
+          FILES={'release.json','scanner.tar.gz','checksums.txt','db-manifest.json','db-config.json','db-layer.tar.gz','source.json'}
+          def stream_hash(p,max_size=MAX):
+              h=hashlib.sha256();n=0
+              with Path(p).open('rb') as f:
+                  for b in iter(lambda:f.read(1024*1024),b''):
+                      n+=len(b);need(n<=max_size,'size bound');h.update(b)
+              need(n>0,'empty file')
+              return {'sha':'sha256:'+h.hexdigest(),'bytes':n}
+          def exact(p,d):
+              v=stream_hash(p);need(v=={'sha':d['digest'],'bytes':d['size']},'descriptor bytes')
+          def manifest(c):
+              return {n:stream_hash(c/n) for n in sorted(FILES)}
+          def verify(c):
+              c=Path(c);need({p.name for p in c.iterdir()}==FILES|{'custody-manifest.json'},'custody inventory')
+              need(all(p.is_file() and not p.is_symlink() for p in c.iterdir()),'custody regular files')
+              dig=manifest(c);need(json.loads((c/'custody-manifest.json').read_text())==dig,'custody manifest')
+              s=json.loads((c/'source.json').read_text());need(s['release']=='HOLD' and s['authorization']=='DENY','scope')
+              need(s['scanner_release']==RELEASE and s['database_repository']=='ghcr.io/aquasecurity/trivy-db','source anchor')
+              need(re.fullmatch(r'[0-9a-f]{40}',s['commit']) and type(s['run']) is int and s['run']>0 and type(s['attempt']) is int and s['attempt']>0,'source identity')
+              release=json.loads((c/'release.json').read_text());need(release['tag_name']==RELEASE and release['draft'] is False and release['prerelease'] is False,'official version')
+              for n,f in [(ASSET,'scanner.tar.gz'),(CHECKS,'checksums.txt')]:
+                  rows=[a for a in release['assets'] if a['name']==n];need(len(rows)==1,'release asset unique')
+                  a=rows[0];need(a['browser_download_url']==f'https://github.com/aquasecurity/trivy/releases/download/{RELEASE}/{n}','release asset origin')
+                  need(dig[f]=={'sha':a['digest'],'bytes':a['size']},'published release asset digest')
+              checks=(c/'checksums.txt').read_text().splitlines();hits=[ln.split() for ln in checks if len(ln.split())==2 and ln.split()[1].lstrip('*')==ASSET]
+              need(len(hits)==1 and hits[0][0]==dig['scanner.tar.gz']['sha'][7:],'vendor checksum')
+              need(s['database_manifest_digest']==dig['db-manifest.json']['sha'],'registry manifest digest')
+              m=json.loads((c/'db-manifest.json').read_text());need(m['schemaVersion']==2 and m.get('mediaType')=='application/vnd.oci.image.manifest.v1+json','OCI DB manifest')
+              need(len(m['layers'])==1 and m['layers'][0]['mediaType']=='application/vnd.aquasec.trivy.db.layer.v1.tar+gzip','DB layer type')
+              exact(c/'db-config.json',m['config']);exact(c/'db-layer.tar.gz',m['layers'][0])
+              return {'source':s,'files':dig,'database_descriptor':m['layers'][0],'release':'HOLD','authorization':'DENY'}
+          def extract_member(t,m,dst,limit):
+              need(m.isfile() and 0<m.size<=limit,'tar member regular and bound')
+              with t.extractfile(m) as f,dst.open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              need(dst.stat().st_size==m.size,'tar member length')
+          def materialize(c,out):
+              info=verify(c);c=Path(c);out=Path(out)
+              need(not out.exists(),'fresh offline cache');out.mkdir();(out/'db').mkdir()
+              with tarfile.open(c/'scanner.tar.gz','r:gz') as t:
+                  rows=[m for m in t.getmembers() if m.name.removeprefix('./')=='trivy'];need(len(rows)==1,'scanner archive member')
+                  extract_member(t,rows[0],out/'trivy',512*1024**2)
+              (out/'trivy').chmod(0o500)
+              with tarfile.open(c/'db-layer.tar.gz','r:gz') as t:
+                  rows=t.getmembers();files={m.name.removeprefix('./'):m for m in rows if not m.isdir()}
+                  need(len(files)==sum(not m.isdir() for m in rows) and set(files)=={'metadata.json','trivy.db'},'DB archive inventory')
+                  for n,m in files.items():extract_member(t,m,out/'db'/n,MAX if n=='trivy.db' else 1024**2)
+              metadata=json.loads((out/'db'/'metadata.json').read_text())
+              need(metadata['Version']==2 and all(type(metadata[k]) is str and metadata[k] for k in ('UpdatedAt','NextUpdate')),'DB schema metadata')
+              return {'scanner':stream_hash(out/'trivy'),'database':stream_hash(out/'db'/'trivy.db'),'metadata':stream_hash(out/'db'/'metadata.json'),'metadata_fields':metadata,'database_manifest_digest':info['source']['database_manifest_digest'],'release':'HOLD','authorization':'DENY'}
+          def open_zip(zpath,out,expected_sha=None,expected_size=None):
+              v=stream_hash(zpath)
+              if expected_sha:need(v['sha']==expected_sha,'external custody ZIP digest')
+              if expected_size is not None:need(v['bytes']==expected_size,'external custody ZIP size')
+              out=Path(out);need(not out.exists(),'fresh custody directory');out.mkdir()
+              with zipfile.ZipFile(zpath) as z:
+                  rows=z.infolist();need(len(rows)==len(FILES)+1 and set(x.filename for x in rows)==FILES|{'custody-manifest.json'},'custody ZIP exact inventory')
+                  for r in rows:
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG) and not r.flag_bits&1 and 0<r.file_size<=MAX,'ZIP regular member bound')
+                      with z.open(r) as f,(out/r.filename).open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              return verify(out)
+          def unpack_image(zpath,out,a,receipt):
+              v=stream_hash(zpath);need(v=={'sha':a['sha'],'bytes':a['size']},'052 outer ZIP bytes')
+              out=Path(out);need(not out.exists(),'fresh image path')
+              with zipfile.ZipFile(zpath) as z:
+                  rows=z.infolist();need(len(rows)==1 and rows[0].filename=='recovered.tar' and rows[0].file_size==receipt['archive_bytes'] and stat.S_IFMT(rows[0].external_attr>>16) in (0,stat.S_IFREG) and not rows[0].flag_bits&1,'052 ZIP member')
+                  with z.open(rows[0]) as f,out.open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              need(stream_hash(out)=={'sha':receipt['archive_sha256'],'bytes':receipt['archive_bytes']},'052 exact inner image')
+          if __name__=='__main__':
+              mode=sys.argv[1]
+              if mode=='freeze':
+                  c=Path(sys.argv[2]);(c/'custody-manifest.json').write_text(json.dumps(manifest(c),sort_keys=True,indent=2)+'\n');r=verify(c)
+              elif mode=='open':r=open_zip(sys.argv[2],sys.argv[3],sys.argv[4])
+              elif mode=='materialize':r=materialize(sys.argv[2],sys.argv[3])
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO053FILE
+          cp custody053.py evidence/custody053.py
+          cat > scan053.py <<'PALACO053FILE'
+          """Normalize security-relevant report facts; no report may confer authority."""
+          import json,re,sys,tarfile
+          from pathlib import Path
+          from candidate050 import need,sha,scan_summary
+          from custody053 import stream_hash,unpack_image
+          from reconstruct052 import verify,path
+          SEVERITIES=('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')
+          def normalize(report):
+              need(report['SchemaVersion']==2 and report['Trivy']['Version']=='0.76.0','fixed scanner version')
+              rows=report['Results'];need(type(rows) is list and rows,'nonempty scan')
+              inventory=[];findings=[];targets=set()
+              for r in rows:
+                  key=(r['Class'],r['Type'],'alpine-os' if r['Class']=='os-pkgs' and r['Type']=='alpine' else r['Target'])
+                  need(key not in targets,'duplicate target');targets.add(key)
+                  packages=r.get('Packages');need(type(packages) is list and packages,'nonempty package inventory')
+                  seen=set()
+                  for p in packages:
+                      v=(p['Name'],p.get('Version'),p.get('Arch',''))
+                      need(v not in seen,'duplicate package');seen.add(v)
+                      inventory.append({'target':list(key),'name':v[0],'version':v[1],'arch':v[2]})
+                  for v in r.get('Vulnerabilities') or []:
+                      need(v['Severity'] in SEVERITIES,'severity enum')
+                      need(any(x[0]==v['PkgName'] and x[1]==v['InstalledVersion'] for x in seen),'finding package identity')
+                      findings.append({'target':list(key),'id':v['VulnerabilityID'],'package':v['PkgName'],'installed':v['InstalledVersion'],'fixed':v.get('FixedVersion',''),'severity':v['Severity'],'status':v.get('Status',''),'source':(v.get('DataSource') or {}).get('ID','')})
+              need(('os-pkgs','alpine','alpine-os') in targets and ('lang-pkgs','gobinary','usr/local/bin/gosu') in targets,'OS and gosu coverage')
+              sort=lambda a:sorted(a,key=lambda x:json.dumps(x,sort_keys=True))
+              counts={s:sum(x['severity']==s for x in findings) for s in SEVERITIES}
+              return {'inventory':sort(inventory),'findings':sort(findings),'counts':counts,'blockers':sum(counts[s] for s in SEVERITIES[:3])}
+          def inspect_report(p,config,report):
+              need(sha(config)==p['image']['config']['digest'],'raw config binding')
+              s=scan_summary(p,config,report)
+              n=normalize(report)
+              need(n['counts']==s['counts'],'count reconciliation')
+              need(n['inventory']==p['previous']['inventory'],'exact package inventory continuity')
+              return n
+          def compare(p,config,first,second,receipt1,receipt2):
+              need(receipt1==receipt2,'scanner or DB snapshot changed between scans')
+              a=inspect_report(p,config,first);b=inspect_report(p,config,second);need(a==b,'offline replay finding or inventory divergence')
+              before=p['previous'];old={json.dumps(x,sort_keys=True) for x in before['findings']};now={json.dumps(x,sort_keys=True) for x in a['findings']}
+              return {'state':'FROZEN_DB_OFFLINE_REPLAY_RECONCILED','lane':p['image']['lane'],'manifest':p['image']['manifest'],'config':p['image']['config']['digest'],'database':receipt1,'counts':a['counts'],'blockers':a['blockers'],'prior_counts':before['counts'],'prior_blockers':before['blockers'],'added':[json.loads(s) for s in sorted(now-old)],'removed':[json.loads(s) for s in sorted(old-now)],'inventory_count':len(a['inventory']),'normalized':a,'release':'HOLD','authorization':'DENY'}
+          def stage(p,z,tar):
+              unpack_image(z,tar,p['archive'],p['transport'])
+              r=verify(p['image'],tar)
+              need(r['archive_sha256']==p['transport']['archive_sha256'],'image verified')
+              with tarfile.open(tar,'r:') as t:raw=t.extractfile(path(p['image']['config']['digest'])).read()
+              need(sha(raw)==p['image']['config']['digest'],'config bytes')
+              Path('evidence/candidate-config.json').write_bytes(raw)
+              return r
+          if __name__=='__main__':
+              op=sys.argv[1];p=json.loads(Path(sys.argv[2]).read_text())
+              if op=='stage':r=stage(p,sys.argv[3],sys.argv[4])
+              elif op=='compare':
+                  e=Path('evidence')
+                  r=compare(p,(e/'candidate-config.json').read_bytes(),*[json.loads((e/n).read_text()) for n in ('scan-1.json','scan-2.json','snapshot-1.json','snapshot-2.json')])
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO053FILE
+          cp scan053.py evidence/scan053.py
+          cat > offline_scan053.sh <<'PALACO053FILE'
+          #!/usr/bin/env bash
+          # Called only after acquisition. Both scans run under distinct fresh cache directories
+          # in network namespaces without external interfaces, as the unprivileged runner user.
+          set -euo pipefail
+          uid=$(id -u); gid=$(id -g)
+          test "$uid" -ne 0
+          printf '{}\n' > empty-config.yaml
+          : > empty.ignore
+          for i in 1 2; do
+            cache="$PWD/cache-$i"
+            python3 custody053.py materialize custody "$cache" > "evidence/snapshot-$i.json"
+            # Deliberately clear proxy and credential variables. No host Docker socket used.
+            sudo unshare --net -- setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$cache" LANG=C.UTF-8     bash -c '
+                set -euo pipefail
+                # Check network namespace in the exact process that launches scanner.
+                test "$(ip -o link show | cut -d: -f2 | tr -d " ")" = lo
+                test -z "$(ip route show)"
+                test -z "$(ip -6 route show)"
+                printf "network_namespace=%s\nuid=%s\ninterfaces=%s\n" "$(readlink /proc/self/ns/net)" "$(id -u)" "$(ip -o link show | cut -d: -f2 | tr -d " ")"
+                "$1/trivy" --version
+                "$1/trivy" image --config "$2/empty-config.yaml" --ignorefile "$2/empty.ignore" --cache-dir "$1" --skip-db-update --skip-java-db-update --skip-check-update --offline-scan --input "$2/recovered.tar" --scanners vuln --pkg-types os,library --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --ignore-unfixed=false --list-all-pkgs --format json --output "$2/evidence/scan-$3.json" --exit-code 0 --no-progress
+              ' scan "$cache" "$PWD" "$i" > "evidence/offline-$i.log" 2>&1
+            python3 - "$cache" "$i" <<'PY'
+          import json,sys
+          from pathlib import Path
+          from custody053 import stream_hash
+          c=Path(sys.argv[1]);i=sys.argv[2];s=json.loads(Path('evidence/snapshot-'+i+'.json').read_text())
+          after={k:stream_hash(c/n) for k,n in [('scanner','trivy'),('database','db/trivy.db'),('metadata','db/metadata.json')]}
+          assert all(s[k]==v for k,v in after.items()),'snapshot mutation'
+          Path('evidence/post-snapshot-'+i+'.json').write_text(json.dumps(after,sort_keys=True,indent=2)+chr(10))
+          PY
+            rm -rf "$cache"
+          done
+          python3 scan053.py compare plan.json > evidence/scan-receipt.json
+          PALACO053FILE
+          cp offline_scan053.sh evidence/offline_scan053.sh
+          set -euo pipefail
+          python3 custody053.py open custody.zip custody "$(cat evidence/custody-zip-digest.txt)" > evidence/custody-receipt.json
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          s=json.loads(Path('custody/source.json').read_text())
+          assert (s['commit'],s['run'],s['attempt'])==(os.environ['GITHUB_SHA'],int(os.environ['GITHUB_RUN_ID']),int(os.environ['GITHUB_RUN_ATTEMPT']))
+          PY
+          python3 scan053.py stage plan.json prior052.zip recovered.tar > evidence/image-receipt.json
+          bash offline_scan053.sh
+          sha256sum recovered.tar > evidence/final-image-sha256.txt
+
+      - name: Record gate and evidence inventory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('evidence')
+          r={'replay_receipt':(p/'scan-receipt.json').is_file() and (p/'scan-receipt.json').stat().st_size>0,'release':'HOLD','authorization':'DENY'}
+          (p/'status.json').write_text(json.dumps(r,sort_keys=True,indent=2)+chr(10))
+          PY
+          cd evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      - name: Preserve scan and replay evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-054-${{ matrix.lane }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  succession-gate:
+    needs: [custody, offline-replay]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Reconcile historical and current artifacts from exact run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > candidate050.py <<'PALACO054FILE'
+          """Offline-input and candidate image contract verifier; no release authority."""
+          import hashlib,io,json,re,stat,tarfile,zipfile,sys
+          from pathlib import Path
+          MAXZIP=32*1024**2
+          def need(ok,msg):
+              if not ok:raise ValueError(msg)
+          def sha(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
+          def json_load(p):return json.loads(Path(p).read_text())
+          def blob(b,n,h):need(len(b)==n and sha(b)==h,'exact byte identity')
+          def unpack(path,a):
+              raw=Path(path).read_bytes();blob(raw,a['size'],a['sha'])
+              files={};seen=set()
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  rows=z.infolist();need(len(rows)<=200 and sum(r.file_size for r in rows)<=128*1024**2,'ZIP bounds')
+                  for r in rows:
+                      n=r.filename
+                      need(n not in seen and not r.flag_bits&1,'duplicate/encrypted ZIP');seen.add(n)
+                      need(re.fullmatch(r'[A-Za-z0-9@+_.-]+(?:/[A-Za-z0-9@+_.-]+)*/?',n) and all(t not in ('.','..') for t in n.rstrip('/').split('/')),'ZIP path')
+                      if r.is_dir():continue
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG),'ZIP nonregular')
+                      files[n]=z.read(r)
+              checked=set()
+              for line in files['SHA256SUMS'].decode().splitlines():
+                  m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9@+_./-]+)',line);need(m is not None,'manifest syntax')
+                  h,n=m.groups();need(n in files and n not in checked and n!='SHA256SUMS' and sha(files[n])[7:]==h,'manifest byte binding');checked.add(n)
+              need(checked==set(files)-{'SHA256SUMS'},'manifest coverage')
+              for k,v in [('source-commit.txt',a['commit']),('source-run.txt',str(a['run'])),('source-attempt.txt',str(a['attempt'])),('lane.txt',a['lane']),('authorization.txt','HOLD / DENY')]:
+                  need(files[k]==(v+'\n').encode(),'prior run identity')
+              return files
+
+          def stage(p,apkzip,gosuzip,out):
+              af=unpack(apkzip,p['anchor']);gf=unpack(gosuzip,p['gosu']['anchor'])
+              expected=set();entries={}
+              for pkg, v in p['packages'].items():
+                  n=f'{pkg}-{v["version"]}.apk'
+                  need(re.fullmatch(r'[a-z0-9+_.-]+\.apk',n),'package filename')
+                  b=af['apks/'+n];blob(b,v['bytes'],v['sha']);expected.add('apks/'+n);entries[n]=b
+              need(expected=={n for n in af if n.startswith('apks/')},'unexpected APK')
+              need({k[5:]:sha(v) for k,v in af.items() if k.startswith('keys/')}==p['keys'],'prior key inventory')
+              g=gf['gosu'];blob(g,p['gosu']['bytes'],p['gosu']['sha']);entries['gosu']=g
+              out=Path(out);out.mkdir(exist_ok=False);(out/'apks').mkdir();(out/'keys').mkdir()
+              for n,b in entries.items():(out/('apks/'+n if n.endswith('.apk') else n)).write_bytes(b)
+              for k in p['keys']:(out/'keys'/k).write_bytes(af['keys/'+k])
+              return {'state':'EXACT_ACQUIRED_BYTES_STAGED','apk_count':len(expected),'release':'HOLD','authorization':'DENY'}
+
+          def inspect_base(p,i):
+              root=p['image'].split('@')[1]
+              need(i['Os']=='linux' and i['Architecture']=='amd64','base platform')
+              need(i['Id'] in (root,p['platform_manifest'],p['config']),'base object identity')
+              need(any(x in i['RepoDigests'] for x in ('postgres@'+root,'docker.io/library/postgres@'+root,'library/postgres@'+root)),'base repository digest')
+              need(i['RootFS']['Layers']==p['diffids'],'base DiffIDs')
+
+          def installed(raw):
+              rows={}
+              for block in raw.decode().strip().split('\n\n'):
+                  fields={}
+                  for ln in block.splitlines():
+                      if ln[:2] in ('P:','V:','A:'):
+                          need(ln[0] not in fields,'duplicate APK identity');fields[ln[0]]=ln[2:]
+                  need(set(fields)=={'P','V','A'} and fields['P'] not in rows,'invalid APK inventory')
+                  rows[fields['P']]=(fields['V'],fields['A'])
+              return rows
+
+          def compare_packages(p,b,c):
+              before,after=installed(b),installed(c)
+              need(set(before)==set(after),'unexpected addition/removal')
+              delta={k for k in before if before[k]!=after[k]}
+              need(delta==set(p['packages']),'unexpected or missing package changes')
+              for k,v in p['packages'].items():
+                  need(after[k][0]==v['version'] and after[k][1]==v['arch'] and before[k][1] in ('x86_64','noarch'),'installed package exact version or architecture')
+              return {'before_count':len(before),'after_count':len(after),'changes':{k:{'before':before[k][0],'after':after[k][0],'before_arch':before[k][1],'after_arch':after[k][1]} for k in sorted(delta)}}
+
+          CONFIG_FIELDS=('User','Env','Entrypoint','Cmd','WorkingDir','Volumes','ExposedPorts','StopSignal','Healthcheck','Labels','OnBuild','Shell')
+          def inspect_candidate(p,b,c):
+              inspect_base(p,b)
+              need(c['Os']=='linux' and c['Architecture']=='amd64','candidate platform')
+              layers=c['RootFS']['Layers'];need(layers[:len(p['diffids'])]==p['diffids'] and len(layers)==len(p['diffids'])+1,'candidate layer ancestry')
+              for k in CONFIG_FIELDS:need(b['Config'].get(k)==c['Config'].get(k),'runtime config changed: '+k)
+              return layers
+
+          def export_config(path,tag,inspect):
+              with tarfile.open(path,'r:') as t:
+                  members=t.getmembers();need(len(members)<500 and len({m.name for m in members})==len(members),'image archive member bound')
+                  def read(n,limit=8*1024**2):
+                      x=t.getmember(n);need(x.isfile() and x.size<=limit,'image metadata member');return t.extractfile(x).read()
+                  m=json.loads(read('manifest.json'));need(type(m) is list and len(m)==1 and m[0].get('RepoTags')==[tag],'export exact tag')
+                  name=m[0]['Config'];need(re.fullmatch(r'(?:blobs/sha256/)?[a-f0-9]{64}(?:\.json)?',name),'config member name')
+                  raw=read(name);digest=sha(raw);need(name.rsplit('/',1)[-1].removesuffix('.json')==digest[7:],'export config bytes')
+                  config=json.loads(raw);need(config['architecture']=='amd64' and config['os']=='linux' and config['rootfs']['diff_ids']==inspect['RootFS']['Layers'],'export config/platform')
+                  need(len(m[0]['Layers'])==len(inspect['RootFS']['Layers']),'export layer count')
+                  # Docker may expose a config ID or the manifest ID. In the latter case
+                  # bind the manifest object's exact bytes to the config and layer descriptors.
+                  if inspect['Id']!=digest:
+                      ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'inspect digest')
+                      mr=read('blobs/sha256/'+ident[7:]);need(sha(mr)==ident,'inspect manifest bytes')
+                      md=json.loads(mr);need(md['config']['digest']==digest and md['config']['size']==len(raw),'manifest config binding')
+                      need(len(md['layers'])==len(m[0]['Layers']),'manifest layer count')
+                  return raw
+
+          def scan_summary(p,config,scan):
+              need(scan.get('SchemaVersion')==2,'scanner schema')
+              m=scan['Metadata'];cfg=json.loads(config);diffids=cfg['rootfs']['diff_ids']
+              need(m['DiffIDs']==diffids,'scan DiffID mismatch')
+              need(m['ImageID']==sha(config),'scan config ID mismatch')
+              observed=m['ImageConfig'];expect=json.loads(config)
+              # Trivy serializes history timestamps to seconds in known 048 reports.
+              for a,b in zip(expect.get('history',[]),observed.get('history',[])):
+                  t=a.get('created')
+                  if type(t) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z',t) and b.get('created')==t.split('.')[0]+'Z':a['created']=b['created']
+              need(expect==observed,'scanner config projection')
+              need(scan.get('Trivy',{}).get('Version')=='0.76.0','scanner version')
+              res=scan['Results'];need(type(res) is list and res,'scanner results')
+              os_rows=[r for r in res if r.get('Class')=='os-pkgs' and r.get('Type')=='alpine']
+              need(len(os_rows)==1,'Alpine scan inventory')
+              pkgs=os_rows[0].get('Packages');need(type(pkgs) is list,'scanner package inventory absent')
+              for k,v in p['packages'].items():
+                  hits=[q for q in pkgs if q.get('Name')==k];need(len(hits)==1 and hits[0].get('Version')==v['version'],'scanner installed version: '+k)
+              counts={k:0 for k in ('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')};gosu=[]
+              for row in res:
+                  for v in row.get('Vulnerabilities') or []:
+                      sev=v['Severity'];need(sev in counts,'unknown severity label');counts[sev]+=1
+                      if row.get('Target')=='usr/local/bin/gosu' and sev in ('CRITICAL','HIGH','UNKNOWN'):gosu.append(v['VulnerabilityID'])
+              return {'counts':counts,'blocking_count':sum(counts[k] for k in ('CRITICAL','HIGH','UNKNOWN')),'gosu_blocking_count':len(gosu),'release':'HOLD','authorization':'DENY'}
+
+          def main():
+              op=sys.argv[1];p=json_load('plan.json');ev=Path('evidence')
+              if op=='stage':
+                  r=stage(p,'apk.zip','gosu.zip','context/inputs')
+              elif op=='base':
+                  inspect_base(p,json_load(ev/'base-inspect.json')[0]);r={'base_verified':True}
+              elif op=='candidate':
+                  b=json_load(ev/'base-inspect.json')[0];c=json_load(ev/'candidate-inspect.json')[0]
+                  layers=inspect_candidate(p,b,c)
+                  r=compare_packages(p,(ev/'base-installed.txt').read_bytes(),(ev/'candidate-installed.txt').read_bytes())
+                  need((ev/'candidate-gosu-sha256.txt').read_text().split()[0]==p['gosu']['sha'][7:],'installed gosu bytes')
+                  need((ev/'base-entrypoint-sha256.txt').read_bytes()==(ev/'candidate-entrypoint-sha256.txt').read_bytes(),'entrypoint changed')
+                  need((ev/'base-postgres-version.txt').read_bytes()==(ev/'candidate-postgres-version.txt').read_bytes(),'postgres version changed')
+                  need((ev/'base-psql-version.txt').read_bytes()==(ev/'candidate-psql-version.txt').read_bytes(),'psql version changed')
+                  need(b'not found' not in (ev/'candidate-ldd.txt').read_bytes() and (ev/'candidate-ldd.txt').stat().st_size>0,'unresolved postgres linkage')
+                  raw=export_config('candidate-image.tar',sys.argv[2],c);(ev/'candidate-config.json').write_bytes(raw)
+                  r.update(config_digest=sha(raw),diffids=layers,candidate_tag=sys.argv[2],state='OFFLINE_INSTALL_CONTRACT_VERIFIED')
+              elif op=='scan':
+                  r=scan_summary(p,(ev/'candidate-config.json').read_bytes(),json_load(ev/'scan.json'))
+              else:raise ValueError('operation')
+              r.update(release='HOLD',authorization='DENY')
+              (ev/(op+'-receipt.json')).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
+          if __name__=='__main__':main()
+          PALACO054FILE
+          cat > custody051.py <<'PALACO054FILE'
+          """Preserve new candidate manifest, raw added-layer payload and verify all DiffIDs on runner."""
+          import hashlib,io,tarfile,gzip,json,re,sys
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX_META=8*1024**2
+          MAX_LAYER=1024**3
+          MAX_EXPANDED=2*1024**3
+
+          def digest_stream(f,max_size):
+              h=hashlib.sha256();n=0
+              for b in iter(lambda:f.read(1024*1024),b''):
+                  n+=len(b);need(n<=max_size,'stream bound');h.update(b)
+              return 'sha256:'+h.hexdigest(),n
+
+          def verify_payload(raw,desc,diff):
+              need(type(raw) is bytes and 0<len(raw)<=MAX_LAYER,'layer size')
+              actual=sha(raw)
+              if actual==desc['digest']:
+                  need(len(raw)==desc['size'],'descriptor size')
+                  stream=io.BytesIO(raw)
+                  if desc['mediaType'].endswith(('+gzip','.gzip')):stream=gzip.GzipFile(fileobj=stream)
+                  else:need(desc['mediaType'].endswith('.tar'),'compression type')
+                  result,n=digest_stream(stream,MAX_EXPANDED);need(result==diff,'layer DiffID')
+                  exact=True
+              else:
+                  need(actual==diff,'layer digest mismatch');n=len(raw);exact=False
+              return {'raw_digest':actual,'diffid':diff,'bytes':len(raw),'expanded_bytes':n,'descriptor_payload_exact':exact}
+
+          def custody(path,tag,inspect,config,p,out):
+              need(path.stat().st_size<=MAX_EXPANDED,'tar size')
+              with tarfile.open(path,'r:') as tar:
+                  rows=tar.getmembers();need(len(rows)<=1024 and len({m.name for m in rows})==len(rows),'archive member bounds')
+                  def read(n,limit=MAX_META):
+                      m=tar.getmember(n);need(m.isfile() and 0<m.size<=limit,'archive file bound')
+                      b=tar.extractfile(m).read();need(len(b)==m.size,'archive read');return b
+                  compat=read('manifest.json');m=json.loads(compat);need(len(m)==1 and m[0]['RepoTags']==[tag],'tag binding')
+                  c=m[0];need(read(c['Config'])==config,'config identity')
+                  layers=json.loads(config)['rootfs']['diff_ids'];need(layers==inspect['RootFS']['Layers'] and layers[:-1]==p['diffids'],'ancestry')
+                  ident=inspect['Id'];need(re.fullmatch(r'sha256:[a-f0-9]{64}',ident),'manifest ID')
+                  manifest=read('blobs/sha256/'+ident[7:]);need(sha(manifest)==ident,'manifest raw bytes')
+                  md=json.loads(manifest);need(md['schemaVersion']==2 and md['config']['digest']==sha(config) and md['config']['size']==len(config),'manifest config')
+                  descs=md['layers'];paths=c['Layers'];need(len(descs)==len(paths)==len(layers),'layer count')
+                  index=read('index.json');idx=json.loads(index)
+                  # Docker export index may point at manifest directly (selected platform).
+                  need(any(d.get('digest')==ident and d.get('size')==len(manifest) for d in idx['manifests']),'index manifest binding')
+                  receipts=[]
+                  for j,(d,n,diff) in enumerate(zip(descs,paths,layers)):
+                      need(n in ('blobs/sha256/'+d['digest'][7:],'blobs/sha256/'+diff[7:]),'layer member path')
+                      raw=read(n,MAX_LAYER)
+                      r=verify_payload(raw,d,diff);need(n.endswith(r['raw_digest'][7:]),'layer path digest')
+                      receipts.append(r)
+                      if j==len(layers)-1:(out/'delta-layer.blob').write_bytes(raw)
+                  (out/'candidate-manifest.json').write_bytes(manifest)
+                  (out/'candidate-index.json').write_bytes(index)
+                  (out/'candidate-save-manifest.json').write_bytes(compat)
+              receipt={'state':'DELTA_AND_MANIFEST_RETAINED','candidate_manifest':ident,'config_digest':sha(config),'base_diffids':p['diffids'],'layers':receipts,'release':'HOLD','authorization':'DENY'}
+              (out/'custody-receipt.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+              return receipt
+          if __name__=='__main__':
+              ev=Path('evidence')
+              custody(Path('candidate-image.tar'),sys.argv[1],json.loads((ev/'candidate-inspect.json').read_text())[0],(ev/'candidate-config.json').read_bytes(),json.loads(Path('plan.json').read_text()),ev)
+          PALACO054FILE
+          cat > reconstruct052.py <<'PALACO054FILE'
+          """Exact platform-level OCI reconstruction. No image build, extraction or release."""
+          import hashlib,io,json,re,tarfile,sys
+          from pathlib import Path
+          from candidate050 import need,sha,unpack
+          from custody051 import verify_payload,digest_stream
+          MAX_ARCHIVE=1024**3
+          MAX_META=8*1024**2
+          PLATFORM={'architecture':'amd64','os':'linux'}
+          def path(d):
+              need(type(d) is str and re.fullmatch(r'sha256:[0-9a-f]{64}',d),'digest syntax')
+              return 'blobs/sha256/'+d[7:]
+          def exact(raw,d,size):
+              need(len(raw)==size and sha(raw)==d,'exact descriptor bytes')
+          def jbytes(obj):return json.dumps(obj,sort_keys=True,separators=(',',':')).encode()
+          def archive_digest(f):
+              with open(f,'rb') as s:return digest_stream(s,MAX_ARCHIVE)
+          def members(t):
+              m=t.getmembers()
+              need(len(m)<=1024 and len({x.name for x in m})==len(m),'tar member inventory')
+              return {x.name:x for x in m}
+          def read(t,rows,n,limit):
+              m=rows[n];need(m.isfile() and 0<m.size<=limit,'tar regular member and bound')
+              raw=t.extractfile(m).read();need(len(raw)==m.size,'tar member length')
+              return raw
+          def validate_plan(p):
+              need(p['release']=='HOLD' and p['authorization']=='DENY','authority')
+              need(p['lane'] in ('pg17-a323','pg17-a324','pg18-a323','pg18-a324') and p['tag']==f"palaco-go13-{p['lane']}:resolution052-offline",'lane/tag')
+              need(len(p['layers'])==len(p['diffids'])==len(p['base_layers'])+1 and p['base_layers']==p['layers'][:-1],'ordered base lineage')
+              for d in p['layers']:
+                  path(d['digest']);need(type(d['size']) is int and 0<d['size']<=MAX_ARCHIVE and d['mediaType']=='application/vnd.oci.image.layer.v1.tar+gzip','compressed descriptor')
+              for d in p['diffids']:path(d)
+          def check_meta(p,manifest,config):
+              exact(manifest,p['manifest'],p['manifest_size'])
+              exact(config,p['config']['digest'],p['config']['size'])
+              m=json.loads(manifest);c=json.loads(config)
+              need(m['schemaVersion']==2 and m['mediaType']=='application/vnd.oci.image.manifest.v1+json' and m['layers']==p['layers'] and m['config']==p['config'],'candidate manifest contract')
+              need(c['architecture']=='amd64' and c['os']=='linux' and c['rootfs']['type']=='layers' and c['rootfs']['diff_ids']==p['diffids'],'candidate config contract')
+          def idx(p):
+              tag=p['tag']
+              return {'schemaVersion':2,'mediaType':'application/vnd.oci.image.index.v1+json','manifests':[{'mediaType':'application/vnd.oci.image.manifest.v1+json','digest':p['manifest'],'size':p['manifest_size'],'annotations':{'io.containerd.image.name':'docker.io/library/'+tag,'org.opencontainers.image.ref.name':tag.split(':')[1]},'platform':PLATFORM}]}
+          def compat(p):
+              return [{'Config':path(p['config']['digest']),'RepoTags':[p['tag']],'Layers':[path(x['digest']) for x in p['layers']]}]
+          def payload(raw,d,diff):
+              r=verify_payload(raw,d,diff)
+              need(r['descriptor_payload_exact'] and r['raw_digest']==d['digest'] and r['bytes']==d['size'],'compressed blob required')
+              return r
+          def add(t,n,b):
+              m=tarfile.TarInfo(n);m.size=len(b);m.mode=0o644;m.mtime=0;m.uid=m.gid=0
+              t.addfile(m,io.BytesIO(b))
+          def assemble(p,source,base,out):
+              validate_plan(p)
+              f=unpack(source,p['anchor'])
+              manifest=f['candidate-manifest.json'];config=f['candidate-config.json'];delta=f['delta-layer.blob']
+              check_meta(p,manifest,config);payload(delta,p['layers'][-1],p['diffids'][-1])
+              need(Path(base).stat().st_size<=MAX_ARCHIVE,'base archive size')
+              dest=Path(out);tmp=dest.with_suffix('.partial')
+              need(not dest.exists() and not tmp.exists(),'no overwrite')
+              try:
+                  with tarfile.open(base,'r:') as bt,tarfile.open(tmp,'x:',format=tarfile.USTAR_FORMAT) as t:
+                      rows=members(bt)
+                      bm=read(bt,rows,path(p['base_manifest']),MAX_META)
+                      need(sha(bm)==p['base_manifest'],'original base manifest bytes')
+                      b=json.loads(bm);need(b['layers']==p['base_layers'] and b['config']['digest']==p['base_config'],'base manifest descriptors')
+                      bc=read(bt,rows,path(p['base_config']),MAX_META)
+                      exact(bc,p['base_config'],b['config']['size'])
+                      need(json.loads(bc)['rootfs']['diff_ids']==p['diffids'][:-1],'base DiffIDs')
+                      add(t,'oci-layout',jbytes({'imageLayoutVersion':'1.0.0'}))
+                      add(t,'index.json',jbytes(idx(p)));add(t,'manifest.json',jbytes(compat(p)))
+                      add(t,path(p['manifest']),manifest);add(t,path(p['config']['digest']),config)
+                      seen=set()
+                      for i,(d,diff) in enumerate(zip(p['layers'],p['diffids'])):
+                          n=path(d['digest']);raw=delta if i==len(p['base_layers']) else read(bt,rows,n,d['size'])
+                          payload(raw,d,diff)
+                          if n not in seen:add(t,n,raw);seen.add(n)
+                  verify(p,tmp)
+                  tmp.rename(dest)
+              except BaseException:
+                  tmp.unlink(missing_ok=True);raise
+              return verify(p,dest)
+          def verify(p,archive,export=False):
+              validate_plan(p);h,size=archive_digest(archive)
+              with tarfile.open(archive,'r:') as t:
+                  rows=members(t)
+                  md=read(t,rows,path(p['manifest']),MAX_META);cfg=read(t,rows,path(p['config']['digest']),MAX_META);check_meta(p,md,cfg)
+                  index=json.loads(read(t,rows,'index.json',MAX_META))
+                  need(json.loads(read(t,rows,'oci-layout',MAX_META))=={'imageLayoutVersion':'1.0.0'},'layout')
+                  if export:
+                      need(len(index['manifests'])==1,'re-export index count')
+                      entry=index['manifests'][0]
+                      need(all(entry.get(k)==v for k,v in idx(p)['manifests'][0].items() if k not in ('annotations','platform')),'re-export selected manifest descriptor')
+                      # A local single-manifest store can omit optional platform on the index.
+                      # The exact config above already binds architecture and OS.
+                      need(entry.get('platform',PLATFORM)==PLATFORM,'re-export platform')
+                  else:
+                      need(index==idx(p),'transport index')
+                      need(set(rows)=={'oci-layout','index.json','manifest.json',path(p['manifest']),path(p['config']['digest'])}|{path(d['digest']) for d in p['layers']},'transport member set')
+                  need(json.loads(read(t,rows,'manifest.json',MAX_META))==compat(p),'compatibility manifest')
+                  receipts=[]
+                  for d,diff in zip(p['layers'],p['diffids']):
+                      raw=read(t,rows,path(d['digest']),d['size']);receipts.append(payload(raw,d,diff))
+              return {'state':'EXACT_PLATFORM_IMAGE_VERIFIED','lane':p['lane'],'archive_sha256':h,'archive_bytes':size,'manifest':p['manifest'],'config':p['config']['digest'],'layers':receipts,'transport_index_is_original_build_index':False,'release':'HOLD','authorization':'DENY'}
+          def check_inspect(p,inspect):
+              i=inspect[0];d=i['Descriptor']
+              need(i['Id']==p['manifest']==d['digest'] and d['size']==p['manifest_size'] and d['mediaType']=='application/vnd.oci.image.manifest.v1+json','loaded selected manifest')
+              need(i['Os']=='linux' and i['Architecture']=='amd64' and i['RootFS']['Layers']==p['diffids'],'loaded platform and DiffIDs')
+              need(p['tag'] in i['RepoTags'],'loaded local tag')
+          if __name__=='__main__':
+              p=json.loads(Path(sys.argv[2]).read_text())
+              mode=sys.argv[1]
+              if mode=='assemble':r=assemble(p,*sys.argv[3:6])
+              elif mode=='verify':r=verify(p,sys.argv[3],export='--export' in sys.argv[4:])
+              elif mode=='inspect':check_inspect(p,json.loads(Path(sys.argv[3]).read_text()));r={'state':'LOADED_SELECTED_MANIFEST_MATCH','manifest':p['manifest'],'authorization':'DENY','release':'HOLD'}
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO054FILE
+          cat > custody053.py <<'PALACO054FILE'
+          """Public-source scanner and vulnerability DB custody. Byte identity, not authorization."""
+          import hashlib,json,os,re,stat,tarfile,zipfile,sys,shutil
+          from pathlib import Path
+          from candidate050 import need,sha
+          MAX=4*1024**3
+          RELEASE='v0.76.0'
+          ASSET='trivy_0.76.0_Linux-64bit.tar.gz'
+          CHECKS='trivy_0.76.0_checksums.txt'
+          FILES={'release.json','scanner.tar.gz','checksums.txt','db-manifest.json','db-config.json','db-layer.tar.gz','source.json'}
+          def stream_hash(p,max_size=MAX):
+              h=hashlib.sha256();n=0
+              with Path(p).open('rb') as f:
+                  for b in iter(lambda:f.read(1024*1024),b''):
+                      n+=len(b);need(n<=max_size,'size bound');h.update(b)
+              need(n>0,'empty file')
+              return {'sha':'sha256:'+h.hexdigest(),'bytes':n}
+          def exact(p,d):
+              v=stream_hash(p);need(v=={'sha':d['digest'],'bytes':d['size']},'descriptor bytes')
+          def manifest(c):
+              return {n:stream_hash(c/n) for n in sorted(FILES)}
+          def verify(c):
+              c=Path(c);need({p.name for p in c.iterdir()}==FILES|{'custody-manifest.json'},'custody inventory')
+              need(all(p.is_file() and not p.is_symlink() for p in c.iterdir()),'custody regular files')
+              dig=manifest(c);need(json.loads((c/'custody-manifest.json').read_text())==dig,'custody manifest')
+              s=json.loads((c/'source.json').read_text());need(s['release']=='HOLD' and s['authorization']=='DENY','scope')
+              need(s['scanner_release']==RELEASE and s['database_repository']=='ghcr.io/aquasecurity/trivy-db','source anchor')
+              need(re.fullmatch(r'[0-9a-f]{40}',s['commit']) and type(s['run']) is int and s['run']>0 and type(s['attempt']) is int and s['attempt']>0,'source identity')
+              release=json.loads((c/'release.json').read_text());need(release['tag_name']==RELEASE and release['draft'] is False and release['prerelease'] is False,'official version')
+              for n,f in [(ASSET,'scanner.tar.gz'),(CHECKS,'checksums.txt')]:
+                  rows=[a for a in release['assets'] if a['name']==n];need(len(rows)==1,'release asset unique')
+                  a=rows[0];need(a['browser_download_url']==f'https://github.com/aquasecurity/trivy/releases/download/{RELEASE}/{n}','release asset origin')
+                  need(dig[f]=={'sha':a['digest'],'bytes':a['size']},'published release asset digest')
+              checks=(c/'checksums.txt').read_text().splitlines();hits=[ln.split() for ln in checks if len(ln.split())==2 and ln.split()[1].lstrip('*')==ASSET]
+              need(len(hits)==1 and hits[0][0]==dig['scanner.tar.gz']['sha'][7:],'vendor checksum')
+              need(s['database_manifest_digest']==dig['db-manifest.json']['sha'],'registry manifest digest')
+              m=json.loads((c/'db-manifest.json').read_text());need(m['schemaVersion']==2 and m.get('mediaType')=='application/vnd.oci.image.manifest.v1+json','OCI DB manifest')
+              need(len(m['layers'])==1 and m['layers'][0]['mediaType']=='application/vnd.aquasec.trivy.db.layer.v1.tar+gzip','DB layer type')
+              exact(c/'db-config.json',m['config']);exact(c/'db-layer.tar.gz',m['layers'][0])
+              return {'source':s,'files':dig,'database_descriptor':m['layers'][0],'release':'HOLD','authorization':'DENY'}
+          def extract_member(t,m,dst,limit):
+              need(m.isfile() and 0<m.size<=limit,'tar member regular and bound')
+              with t.extractfile(m) as f,dst.open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              need(dst.stat().st_size==m.size,'tar member length')
+          def materialize(c,out):
+              info=verify(c);c=Path(c);out=Path(out)
+              need(not out.exists(),'fresh offline cache');out.mkdir();(out/'db').mkdir()
+              with tarfile.open(c/'scanner.tar.gz','r:gz') as t:
+                  rows=[m for m in t.getmembers() if m.name.removeprefix('./')=='trivy'];need(len(rows)==1,'scanner archive member')
+                  extract_member(t,rows[0],out/'trivy',512*1024**2)
+              (out/'trivy').chmod(0o500)
+              with tarfile.open(c/'db-layer.tar.gz','r:gz') as t:
+                  rows=t.getmembers();files={m.name.removeprefix('./'):m for m in rows if not m.isdir()}
+                  need(len(files)==sum(not m.isdir() for m in rows) and set(files)=={'metadata.json','trivy.db'},'DB archive inventory')
+                  for n,m in files.items():extract_member(t,m,out/'db'/n,MAX if n=='trivy.db' else 1024**2)
+              metadata=json.loads((out/'db'/'metadata.json').read_text())
+              need(metadata['Version']==2 and all(type(metadata[k]) is str and metadata[k] for k in ('UpdatedAt','NextUpdate')),'DB schema metadata')
+              return {'scanner':stream_hash(out/'trivy'),'database':stream_hash(out/'db'/'trivy.db'),'metadata':stream_hash(out/'db'/'metadata.json'),'metadata_fields':metadata,'database_manifest_digest':info['source']['database_manifest_digest'],'release':'HOLD','authorization':'DENY'}
+          def open_zip(zpath,out,expected_sha=None,expected_size=None):
+              v=stream_hash(zpath)
+              if expected_sha:need(v['sha']==expected_sha,'external custody ZIP digest')
+              if expected_size is not None:need(v['bytes']==expected_size,'external custody ZIP size')
+              out=Path(out);need(not out.exists(),'fresh custody directory');out.mkdir()
+              with zipfile.ZipFile(zpath) as z:
+                  rows=z.infolist();need(len(rows)==len(FILES)+1 and set(x.filename for x in rows)==FILES|{'custody-manifest.json'},'custody ZIP exact inventory')
+                  for r in rows:
+                      need(stat.S_IFMT(r.external_attr>>16) in (0,stat.S_IFREG) and not r.flag_bits&1 and 0<r.file_size<=MAX,'ZIP regular member bound')
+                      with z.open(r) as f,(out/r.filename).open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              return verify(out)
+          def unpack_image(zpath,out,a,receipt):
+              v=stream_hash(zpath);need(v=={'sha':a['sha'],'bytes':a['size']},'052 outer ZIP bytes')
+              out=Path(out);need(not out.exists(),'fresh image path')
+              with zipfile.ZipFile(zpath) as z:
+                  rows=z.infolist();need(len(rows)==1 and rows[0].filename=='recovered.tar' and rows[0].file_size==receipt['archive_bytes'] and stat.S_IFMT(rows[0].external_attr>>16) in (0,stat.S_IFREG) and not rows[0].flag_bits&1,'052 ZIP member')
+                  with z.open(rows[0]) as f,out.open('xb') as o:shutil.copyfileobj(f,o,1024*1024)
+              need(stream_hash(out)=={'sha':receipt['archive_sha256'],'bytes':receipt['archive_bytes']},'052 exact inner image')
+          if __name__=='__main__':
+              mode=sys.argv[1]
+              if mode=='freeze':
+                  c=Path(sys.argv[2]);(c/'custody-manifest.json').write_text(json.dumps(manifest(c),sort_keys=True,indent=2)+'\n');r=verify(c)
+              elif mode=='open':r=open_zip(sys.argv[2],sys.argv[3],sys.argv[4])
+              elif mode=='materialize':r=materialize(sys.argv[2],sys.argv[3])
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO054FILE
+          cat > scan053.py <<'PALACO054FILE'
+          """Normalize security-relevant report facts; no report may confer authority."""
+          import json,re,sys,tarfile
+          from pathlib import Path
+          from candidate050 import need,sha,scan_summary
+          from custody053 import stream_hash,unpack_image
+          from reconstruct052 import verify,path
+          SEVERITIES=('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')
+          def normalize(report):
+              need(report['SchemaVersion']==2 and report['Trivy']['Version']=='0.76.0','fixed scanner version')
+              rows=report['Results'];need(type(rows) is list and rows,'nonempty scan')
+              inventory=[];findings=[];targets=set()
+              for r in rows:
+                  key=(r['Class'],r['Type'],'alpine-os' if r['Class']=='os-pkgs' and r['Type']=='alpine' else r['Target'])
+                  need(key not in targets,'duplicate target');targets.add(key)
+                  packages=r.get('Packages');need(type(packages) is list and packages,'nonempty package inventory')
+                  seen=set()
+                  for p in packages:
+                      v=(p['Name'],p.get('Version'),p.get('Arch',''))
+                      need(v not in seen,'duplicate package');seen.add(v)
+                      inventory.append({'target':list(key),'name':v[0],'version':v[1],'arch':v[2]})
+                  for v in r.get('Vulnerabilities') or []:
+                      need(v['Severity'] in SEVERITIES,'severity enum')
+                      need(any(x[0]==v['PkgName'] and x[1]==v['InstalledVersion'] for x in seen),'finding package identity')
+                      findings.append({'target':list(key),'id':v['VulnerabilityID'],'package':v['PkgName'],'installed':v['InstalledVersion'],'fixed':v.get('FixedVersion',''),'severity':v['Severity'],'status':v.get('Status',''),'source':(v.get('DataSource') or {}).get('ID','')})
+              need(('os-pkgs','alpine','alpine-os') in targets and ('lang-pkgs','gobinary','usr/local/bin/gosu') in targets,'OS and gosu coverage')
+              sort=lambda a:sorted(a,key=lambda x:json.dumps(x,sort_keys=True))
+              counts={s:sum(x['severity']==s for x in findings) for s in SEVERITIES}
+              return {'inventory':sort(inventory),'findings':sort(findings),'counts':counts,'blockers':sum(counts[s] for s in SEVERITIES[:3])}
+          def inspect_report(p,config,report):
+              need(sha(config)==p['image']['config']['digest'],'raw config binding')
+              s=scan_summary(p,config,report)
+              n=normalize(report)
+              need(n['counts']==s['counts'],'count reconciliation')
+              need(n['inventory']==p['previous']['inventory'],'exact package inventory continuity')
+              return n
+          def compare(p,config,first,second,receipt1,receipt2):
+              need(receipt1==receipt2,'scanner or DB snapshot changed between scans')
+              a=inspect_report(p,config,first);b=inspect_report(p,config,second);need(a==b,'offline replay finding or inventory divergence')
+              before=p['previous'];old={json.dumps(x,sort_keys=True) for x in before['findings']};now={json.dumps(x,sort_keys=True) for x in a['findings']}
+              return {'state':'FROZEN_DB_OFFLINE_REPLAY_RECONCILED','lane':p['image']['lane'],'manifest':p['image']['manifest'],'config':p['image']['config']['digest'],'database':receipt1,'counts':a['counts'],'blockers':a['blockers'],'prior_counts':before['counts'],'prior_blockers':before['blockers'],'added':[json.loads(s) for s in sorted(now-old)],'removed':[json.loads(s) for s in sorted(old-now)],'inventory_count':len(a['inventory']),'normalized':a,'release':'HOLD','authorization':'DENY'}
+          def stage(p,z,tar):
+              unpack_image(z,tar,p['archive'],p['transport'])
+              r=verify(p['image'],tar)
+              need(r['archive_sha256']==p['transport']['archive_sha256'],'image verified')
+              with tarfile.open(tar,'r:') as t:raw=t.extractfile(path(p['image']['config']['digest'])).read()
+              need(sha(raw)==p['image']['config']['digest'],'config bytes')
+              Path('evidence/candidate-config.json').write_bytes(raw)
+              return r
+          if __name__=='__main__':
+              op=sys.argv[1];p=json.loads(Path(sys.argv[2]).read_text())
+              if op=='stage':r=stage(p,sys.argv[3],sys.argv[4])
+              elif op=='compare':
+                  e=Path('evidence')
+                  r=compare(p,(e/'candidate-config.json').read_bytes(),*[json.loads((e/n).read_text()) for n in ('scan-1.json','scan-2.json','snapshot-1.json','snapshot-2.json')])
+              else:raise ValueError('mode')
+              print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO054FILE
+          cat > ledger054.py <<'PALACO054FILE'
+          """Append-only advisory vulnerability history, with exact CAS and tamper replay.
+          No ledger decision grants release or runtime authority.
+          """
+          import json,re,hashlib,sqlite3
+          from datetime import datetime
+          from pathlib import Path
+          from candidate050 import need
+          LANES=('pg17-a323','pg17-a324','pg18-a323','pg18-a324')
+          SEVERITIES=('CRITICAL','HIGH','UNKNOWN','MEDIUM','LOW')
+          RANK={'LOW':1,'MEDIUM':2,'UNKNOWN':3,'HIGH':4,'CRITICAL':5}
+          def canonical(x):
+              return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode()
+          def digest(x):
+              return 'sha256:'+hashlib.sha256(b'PALACO-GO13-054/record/v1\0'+canonical(x)).hexdigest()
+          def hash_ok(x):
+              need(type(x) is str and re.fullmatch(r'sha256:[a-f0-9]{64}',x),'digest format')
+          def positive(x):
+              need(type(x) is int and x>0,'positive integer')
+          def timekey(s):
+              m=re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z',s)
+              need(m is not None,'UTC timestamp format')
+              dt=datetime.strptime(m[1],'%Y-%m-%dT%H:%M:%S')
+              return (dt,int((m[2] or '').ljust(9,'0')))
+          def anchor(a):
+              need(type(a) is dict and set(a)=={'id','sha','size'},'artifact anchor fields')
+              positive(a['id']);positive(a['size']);hash_ok(a['sha'])
+          def rowkey(f):
+              return tuple(f['target'])+(f['id'],f['package'],f['installed'])
+          def findings(n):
+              need(set(n)=={'inventory','findings','counts','blockers'},'normalized schema')
+              inventory=set()
+              for x in n['inventory']:
+                  need(set(x)=={'target','name','version','arch'} and len(x['target'])==3 and all(type(y) is str and y for y in x['target']),'inventory row')
+                  key=tuple(x['target'])+(x['name'],x['version'],x['arch'])
+                  need(key not in inventory,'duplicate inventory row');inventory.add(key)
+              need(inventory,'empty inventory')
+              seen={}
+              for f in n['findings']:
+                  need(set(f)=={'target','id','package','installed','fixed','severity','status','source'} and len(f['target'])==3,'finding schema')
+                  need(all(type(f[k]) is str for k in ('id','package','installed','fixed','severity','status','source')) and f['id'] and f['package'] and f['installed'],'finding fields')
+                  need(f['severity'] in SEVERITIES,'severity enum')
+                  need(any(i[:3]==tuple(f['target']) and i[3:5]==(f['package'],f['installed']) for i in inventory),'unbound finding')
+                  k=rowkey(f);need(k not in seen,'duplicate finding key');seen[k]=f
+              counts={s:sum(f['severity']==s for f in seen.values()) for s in SEVERITIES}
+              need(n['counts']==counts and type(n['blockers']) is int and n['blockers']==sum(counts[s] for s in SEVERITIES[:3]),'finding counts')
+              return seen
+          def validate(o):
+              need(set(o)=={'version','run','attempt','commit','observed_at','snapshot','policy','custody','acquisition','lanes','release','authorization'},'observation schema')
+              need(o['version']==1 and o['release']=='HOLD' and o['authorization']=='DENY','advisory authority scope')
+              positive(o['run']);positive(o['attempt']);need(type(o['commit']) is str and re.fullmatch(r'[0-9a-f]{40}',o['commit']),'commit')
+              timekey(o['observed_at']);hash_ok(o['policy']);anchor(o['custody']);anchor(o['acquisition'])
+              s=o['snapshot'];need(set(s)=={'database','scanner','metadata','database_manifest_digest','metadata_fields','release','authorization'},'snapshot schema')
+              need(s['release']=='HOLD' and s['authorization']=='DENY','snapshot scope')
+              for k in ('database','scanner','metadata'):
+                  x=s[k];need(set(x)=={'sha','bytes'},'byte identity');hash_ok(x['sha']);positive(x['bytes'])
+              hash_ok(s['database_manifest_digest'])
+              m=s['metadata_fields'];need(m['Version']==2,'DB schema')
+              updated=timekey(m['UpdatedAt']);next_update=timekey(m['NextUpdate'])
+              need(updated<next_update and updated<=timekey(o['observed_at']),'DB temporal provenance')
+              need(set(o['lanes'])==set(LANES),'complete lane matrix')
+              aids={o['custody']['id'],o['acquisition']['id']};need(len(aids)==2,'artifact identity collision')
+              for lane,l in o['lanes'].items():
+                  need(set(l)=={'manifest','config','transport','report','normal'},'lane schema')
+                  for k in ('manifest','config','transport'):hash_ok(l[k])
+                  anchor(l['report']);need(l['report']['id'] not in aids,'artifact identity collision');aids.add(l['report']['id'])
+                  findings(l['normal'])
+          def deltas(a,b):
+              changes=[]
+              for lane in LANES:
+                  old=findings(a['lanes'][lane]['normal']);new=findings(b['lanes'][lane]['normal'])
+                  for k in sorted(old.keys()|new.keys()):
+                      x=old.get(k);y=new.get(k)
+                      if x==y:continue
+                      if x is None:kind='ADDED_FINDING'
+                      elif y is None:kind='NO_LONGER_REPORTED'
+                      elif x['severity']!=y['severity']:
+                          kind='SEVERITY_ESCALATED' if RANK[y['severity']]>RANK[x['severity']] else 'SEVERITY_DEESCALATED'
+                      else:kind='FINDING_METADATA_CHANGED'
+                      changes.append({'lane':lane,'kind':kind,'before':x,'after':y})
+              return changes
+          def decision(history,o):
+              validate(o)
+              blockers=sum(l['normal']['blockers'] for l in o['lanes'].values())
+              stale=timekey(o['observed_at'])>=timekey(o['snapshot']['metadata_fields']['NextUpdate'])
+              if not history:
+                  return {'transition':'CUSTODY_GENESIS','epoch':1,'changes':[],'blockers':blockers,'fresh_at_observation':not stale,'gate':'HOLD_STALE_DB' if stale else 'HOLD_SECURITY_BLOCKERS' if blockers else 'HOLD_GOVERNANCE','release':'HOLD','authorization':'DENY'}
+              prior=history[-1];p=prior['observation'];prev=p['snapshot'];cur=o['snapshot']
+              need(not any((r['observation']['run'],r['observation']['attempt'])==(o['run'],o['attempt']) for r in history),'duplicate observed run')
+              need(timekey(o['observed_at'])>timekey(p['observed_at']),'observation rollback or duplicate time')
+              need(o['policy']==p['policy'] and cur['scanner']==prev['scanner'],'scanner/policy migration requires separate gate')
+              for lane in LANES:
+                  a=p['lanes'][lane];b=o['lanes'][lane]
+                  need(all(a[k]==b[k] for k in ('manifest','config','transport')),'candidate image migration requires separate gate')
+                  need(a['normal']['inventory']==b['normal']['inventory'],'package inventory drift')
+              changes=deltas(p,o);epoch=prior['decision']['epoch']
+              if prev==cur:
+                  need(not changes,'same-snapshot deterministic finding conflict')
+                  transition='SAME_SNAPSHOT_REOBSERVED'
+              else:
+                  need(cur['database']!=prev['database'],'same DB bytes with divergent snapshot metadata')
+                  need(timekey(cur['metadata_fields']['UpdatedAt'])>timekey(prev['metadata_fields']['UpdatedAt']),'DB rollback or same-time split view')
+                  need(not any(r['observation']['snapshot']['database']['sha']==cur['database']['sha'] or r['observation']['snapshot']['database_manifest_digest']==cur['database_manifest_digest'] for r in history),'historical DB reintroduction')
+                  need(cur['database_manifest_digest']!=prev['database_manifest_digest'],'DB manifest/data conflict')
+                  epoch+=1;transition='NEW_DATABASE_SUCCESSOR'
+              if blockers:gate='HOLD_SECURITY_BLOCKERS'
+              elif stale:gate='HOLD_STALE_DB'
+              elif changes:gate='HOLD_FINDING_DRIFT_REVIEW'
+              else:gate='HOLD_GOVERNANCE'
+              return {'transition':transition,'epoch':epoch,'changes':changes,'blockers':blockers,'fresh_at_observation':not stale,'gate':gate,'release':'HOLD','authorization':'DENY'}
+          def record(history,o):
+              d=decision(history,o)
+              body={'sequence':len(history)+1,'previous':history[-1]['digest'] if history else None,'observation':o,'decision':d}
+              return dict(body,digest=digest(body))
+          def verify_history(history,expected_head):
+              need(type(history) is list,'history list')
+              built=[]
+              for row in history:
+                  expected=record(built,row['observation'])
+                  need(row==expected,'chain/decision mutation')
+                  built.append(expected)
+              head=built[-1]['digest'] if built else None
+              need(head==expected_head,'trusted head mismatch')
+              return built
+          def connect(db):
+              c=sqlite3.connect(str(db),timeout=15,isolation_level=None)
+              c.execute('PRAGMA synchronous=FULL')
+              c.execute('CREATE TABLE IF NOT EXISTS ledger(sequence INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL, payload BLOB NOT NULL)')
+              return c
+          def read(c):
+              rows=c.execute('SELECT sequence,digest,payload FROM ledger ORDER BY sequence').fetchall()
+              result=[]
+              for seq,d,p in rows:
+                  row=json.loads(p);need(canonical(row)==p and row['sequence']==seq and row['digest']==d,'SQLite row binding');result.append(row)
+              return result
+          def append(db,observation,expected_head):
+              c=connect(db)
+              try:
+                  c.execute('BEGIN IMMEDIATE')
+                  history=verify_history(read(c),expected_head)
+                  row=record(history,observation)
+                  c.execute('INSERT INTO ledger(sequence,digest,payload) VALUES(?,?,?)',(row['sequence'],row['digest'],canonical(row)))
+                  c.execute('COMMIT')
+                  return row
+              except BaseException:
+                  if c.in_transaction:c.execute('ROLLBACK')
+                  raise
+              finally:c.close()
+          def export(db,expected_head):
+              c=connect(db)
+              try:
+                  c.execute('BEGIN')
+                  rows=verify_history(read(c),expected_head)
+                  c.execute('COMMIT')
+                  return rows
+              finally:c.close()
+          PALACO054FILE
+          cat > observations054.py <<'PALACO054FILE'
+          """Re-derive 053/054 observations from pinned original artifact ZIPs."""
+          import json,re,zipfile,sys
+          from pathlib import Path
+          from candidate050 import need,unpack,sha
+          from custody053 import stream_hash
+          from scan053 import compare
+          from ledger054 import LANES,timekey,append,export,record,verify_history
+          def brief(a):return {k:a[k] for k in ('id','sha','size')}
+          def acquisition(base,a):
+              f=base/a['filename'];need(stream_hash(f)=={'sha':a['sha'],'bytes':a['size']},'acquisition ZIP digest')
+              with zipfile.ZipFile(f) as z:
+                  need(len(z.infolist())==2 and set(z.namelist())=={'acquisition-snapshot.json','custody-receipt.json'},'acquisition inventory')
+                  return json.loads(z.read('custody-receipt.json')),json.loads(z.read('acquisition-snapshot.json'))
+          def observe(base,anchors,policy,plan_digests,source_digests):
+              receipt,snap=acquisition(base,anchors['acquisition']);src=receipt['source']
+              need(src['release']=='HOLD' and src['authorization']=='DENY','source scope')
+              lanes={};times=[]
+              for a in anchors['lanes']:
+                  f=unpack(base/a['filename'],a);p=json.loads(f['input-plan.json'])
+                  lane=a['lane'];need(lane not in lanes and lane in LANES,'lane identity')
+                  need(sha(f['input-plan.json'])==plan_digests[lane],'exact plan byte anchor')
+                  for n,d in source_digests.items():need(sha(f[n])==d,'source verifier digest '+n)
+                  need((a['run'],a['attempt'],a['commit'])==(src['run'],src['attempt'],src['commit']),'source identity')
+                  need(f['custody-zip-digest.txt'].decode().strip()==anchors['custody']['sha'] and f['custody-artifact-id.txt'].decode().strip()==str(anchors['custody']['id']),'custody binding')
+                  need(json.loads(f['custody-receipt.json'])==receipt,'custody receipt mismatch')
+                  need(json.loads(f['status.json'])=={'replay_receipt':True,'authorization':'DENY','release':'HOLD'},'scope / completed replay')
+                  ir=json.loads(f['image-receipt.json'])
+                  need(ir['archive_sha256']==p['transport']['archive_sha256'] and ir['archive_bytes']==p['transport']['archive_bytes'] and ir['manifest']==p['image']['manifest'] and ir['config']==p['image']['config']['digest'],'image receipt')
+                  need(f['final-image-sha256.txt'].decode().split()[0]==p['transport']['archive_sha256'][7:],'post scan image identity')
+                  for i in (1,2):
+                      need(json.loads(f[f'snapshot-{i}.json'])==snap,'pre scan snapshot')
+                      need(json.loads(f[f'post-snapshot-{i}.json'])=={k:snap[k] for k in ('scanner','database','metadata')},'post scan snapshot')
+                      need(re.match(r'network_namespace=net:\[\d+\]\nuid=[1-9]\d*\ninterfaces=lo\nVersion: 0\.76\.0\n',f[f'offline-{i}.log'].decode()),'offline runtime evidence')
+                  reports=[json.loads(f[f'scan-{i}.json']) for i in (1,2)]
+                  times.extend(r['CreatedAt'] for r in reports)
+                  r=compare(p,f['candidate-config.json'],*reports,snap,snap)
+                  need(json.loads(f['scan-receipt.json'])==r,'derived scan receipt')
+                  need(r['lane']==lane,'lane binding')
+                  lanes[lane]={'manifest':r['manifest'],'config':r['config'],'transport':p['transport']['archive_sha256'],'report':brief(a),'normal':r['normalized']}
+              obs={'version':1,'commit':src['commit'],'run':src['run'],'attempt':src['attempt'],'observed_at':max(times,key=timekey),'snapshot':snap,'policy':policy,'custody':brief(anchors['custody']),'acquisition':brief(anchors['acquisition']),'lanes':lanes,'release':'HOLD','authorization':'DENY'}
+              return obs
+          def seed(base):
+              a=json.loads((base/'resolution053-anchors.json').read_text())
+              fs=('candidate050.py','custody051.py','reconstruct052.py','custody053.py','scan053.py','offline_scan053.sh')
+              sd={n:sha((base/n).read_bytes()) for n in fs}
+              pd={}
+              for x in a['lanes']:
+                  f=unpack(base/'evidence'/x['filename'],x);pd[x['lane']]=sha(f['input-plan.json'])
+              p=sha((base/'offline_scan053.sh').read_bytes())
+              o=observe(base/'evidence',a,p,pd,sd);r=record([],o)
+              return {'anchors':a,'policy':p,'plan_digests':pd,'source_digests':sd,'genesis_head':r['digest']}
+          def build(seed_data,prev_dir,cur_dir,current,db):
+              a=seed_data;past=observe(prev_dir,a['anchors'],a['policy'],a['plan_digests'],a['source_digests'])
+              new=observe(cur_dir,current,a['policy'],a['plan_digests'],a['source_digests'])
+              first=record([],past);need(first['digest']==a['genesis_head'],'trusted genesis mismatch')
+              # Derive decision before mutating; rejected split views cannot append.
+              second=record([first],new)
+              need(not Path(db).exists(),'fresh candidate ledger required')
+              need(append(db,past,None)==first,'genesis receipt')
+              need(append(db,new,first['digest'])==second,'CAS successor receipt')
+              rows=export(db,second['digest']);need(rows==[first,second],'durable readback')
+              return {'history':rows,'genesis_head':first['digest'],'head':second['digest'],'release':'HOLD','authorization':'DENY'}
+          if __name__=='__main__':
+              base=Path(__file__).parent.resolve()
+              if sys.argv[1]=='seed':print(json.dumps(seed(base),sort_keys=True,indent=2))
+              else:
+                  s=json.loads(Path(sys.argv[2]).read_text());a=json.loads(Path(sys.argv[5]).read_text())
+                  r=build(s,Path(sys.argv[3]),Path(sys.argv[4]),a,Path(sys.argv[6]))
+                  print(json.dumps(r,sort_keys=True,indent=2))
+          PALACO054FILE
+          cat > gate_acquire054.py <<'PALACO054FILE'
+          """Resolve current artifacts in the exact workflow run; supplied seed pins predecessor."""
+          import json,re,os,sys
+          from pathlib import Path
+          from candidate050 import need
+          from ledger054 import LANES
+          def build(rows,run,commit,attempt):
+              need(type(rows) is list,'artifact list')
+              pref='go-19r-postgres-054-'
+              result={}
+              for name in ('custody','acquisition',*LANES):
+                  hits=[x for x in rows if x['name']==pref+name]
+                  need(len(hits)==1,'missing or duplicate current artifact '+name)
+                  x=hits[0];need(x['expired'] is False,'artifact expired')
+                  w=x.get('workflow_run');need(w and w['id']==run and w['head_sha']==commit,'artifact run/commit binding')
+                  need(re.fullmatch(r'sha256:[a-f0-9]{64}',x['digest']) and type(x['size_in_bytes']) is int and x['size_in_bytes']>0,'artifact digest/size')
+                  a={'id':x['id'],'sha':x['digest'],'size':x['size_in_bytes'],'filename':f'GO19-{x["id"]}.zip'}
+                  if name in LANES:a.update(lane=name,run=run,commit=commit,attempt=attempt)
+                  result[name]=a
+              return {'custody':result['custody'],'acquisition':result['acquisition'],'lanes':[result[n] for n in LANES]}
+          if __name__=='__main__':
+              rows=json.loads(Path(sys.argv[1]).read_text())
+              need(rows['total_count']==len(rows['artifacts']),'unpaginated artifact inventory required')
+              d=build(rows['artifacts'],int(os.environ['GITHUB_RUN_ID']),os.environ['GITHUB_SHA'],int(os.environ['GITHUB_RUN_ATTEMPT']))
+              print(json.dumps(d,sort_keys=True,indent=2))
+          PALACO054FILE
+          cat > resolution054-seed.json <<'PALACO054FILE'
+          {
+            "anchors": {
+              "acquisition": {
+                "filename": "GO19-18028590437.zip",
+                "id": 18028590437,
+                "sha": "sha256:02ddf1243f6691d90f053f0ff647b4bf76d1c7a1a4656cab03246de3b970e98e",
+                "size": 1446
+              },
+              "custody": {
+                "filename": "PALACO_GO13_RESOLUTION_053_SCANNER_DB.zip",
+                "id": 18028690253,
+                "sha": "sha256:8c9018b5a47b6806d6513580ebc8cee3d0ad6f0bc51e5197ed9d9cc163467553",
+                "size": 209167854
+              },
+              "lanes": [
+                {
+                  "attempt": 1,
+                  "commit": "2c8879c501665965cef8a6b6f42660fb16864073",
+                  "filename": "GO19-18028626146.zip",
+                  "id": 18028626146,
+                  "lane": "pg18-a323",
+                  "run": 52241045084,
+                  "sha": "sha256:2f934f68ac1feaecc851bd38b859b18c19feb05d8ce6cd5cc7e6b8513974bbe8",
+                  "size": 67433
+                },
+                {
+                  "attempt": 1,
+                  "commit": "2c8879c501665965cef8a6b6f42660fb16864073",
+                  "filename": "GO19-18028057833.zip",
+                  "id": 18028057833,
+                  "lane": "pg18-a324",
+                  "run": 52241045084,
+                  "sha": "sha256:e714a68f27547a03007c87fb8508035c789b20846f20e52cd8c0331a7844c23d",
+                  "size": 67418
+                },
+                {
+                  "attempt": 1,
+                  "commit": "2c8879c501665965cef8a6b6f42660fb16864073",
+                  "filename": "GO19-18027882117.zip",
+                  "id": 18027882117,
+                  "lane": "pg17-a323",
+                  "run": 52241045084,
+                  "sha": "sha256:ddee4c5c137858f641dba201bf060b40f0fefba6fca79f537f2347559a216d66",
+                  "size": 65704
+                },
+                {
+                  "attempt": 1,
+                  "commit": "2c8879c501665965cef8a6b6f42660fb16864073",
+                  "filename": "GO19-18026938604.zip",
+                  "id": 18026938604,
+                  "lane": "pg17-a324",
+                  "run": 52241045084,
+                  "sha": "sha256:d0a2761fd12801c646e2776c40d86f6efa8830f569fb3f001ecc6835fcdc3b4b",
+                  "size": 65757
+                }
+              ]
+            },
+            "genesis_head": "sha256:907c80b5c9413949914134c3955fc3acc1ac556c877d149c333dc9d50defa65c",
+            "plan_digests": {
+              "pg17-a323": "sha256:449223271e644f5bad2c1a03e2e4eec5af86ecd64b8e26b07ebbf48fb9f30faf",
+              "pg17-a324": "sha256:635f94a6174095e873cc77638a68b0f650b6b5a27cdd6a730bbc094b19acddef",
+              "pg18-a323": "sha256:88e98b5b2145a7009fa64be2bfda1eeaa2627beec995c69c21165459b30fdfe5",
+              "pg18-a324": "sha256:64ed44e4e8d00a23ccf9980adac1c520f0132edb9c1f1985708291141fc6593e"
+            },
+            "policy": "sha256:e7249acc93158bbb3805f0d826d83dd5a815b8ec7ee0dcff0dcbb9bb0a1ed488",
+            "source_digests": {
+              "candidate050.py": "sha256:867ccf31fa77dd093cd19a8d37bc2e4a8decf0aeea185c68f2b3e5e2e18795de",
+              "custody051.py": "sha256:9376d9300174e4b8e980e585423b293296d05fe88962e8b904629c314f3fb611",
+              "custody053.py": "sha256:85558818c7f8a605a03526af3615a92ed871cabb8f6acee66239de765dd71632",
+              "offline_scan053.sh": "sha256:e7249acc93158bbb3805f0d826d83dd5a815b8ec7ee0dcff0dcbb9bb0a1ed488",
+              "reconstruct052.py": "sha256:7c8b41f4c6a2394e975320963421bfd2a97cc60db529efa9b757593b88471f76",
+              "scan053.py": "sha256:d5e0cbe4ef416034fb76cda61523fa741bd484a02cf7fec636affb0dbd4e238b"
+            }
+          }
+          PALACO054FILE
+          set -euo pipefail
+          mkdir prior-evidence current-evidence gate-evidence
+          cp ledger054.py observations054.py gate_acquire054.py resolution054-seed.json gate-evidence/
+          fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 33554432 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$1" -o "$2"; }
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          fetch "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" current-artifacts.json
+          python3 gate_acquire054.py current-artifacts.json > current-anchors.json
+          cp current-anchors.json gate-evidence/
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for label,path in [('prior','resolution054-seed.json'),('current','current-anchors.json')]:
+              a=json.loads(Path(path).read_text())
+              if label=='prior':a=a['anchors']
+              rows=[a['acquisition']]+a['lanes']
+              Path(label+'-download.txt').write_text(''.join(f"{r['id']} {r['filename']}\n" for r in rows))
+          PY
+          for label in prior current; do
+            while read -r id name; do
+              [[ "$id" =~ ^[0-9]+$ ]]
+              [[ "$name" = "GO19-$id.zip" ]]
+              fetch "$api/artifacts/$id/zip" "$label-evidence/$name"
+            done < "$label-download.txt"
+          done
+
+      - name: Append verified historical observation by exact-head CAS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 observations054.py build resolution054-seed.json prior-evidence current-evidence current-anchors.json gate-evidence/vulnerability-ledger.sqlite > gate-evidence/lineage.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from ledger054 import export
+          p=Path('gate-evidence');r=json.loads((p/'lineage.json').read_text())
+          assert export(p/'vulnerability-ledger.sqlite',r['head'])==r['history']
+          print(r['history'][-1]['decision'])
+          PY
+
+      - name: Record gate outcome and seal evidence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p gate-evidence
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('gate-evidence')
+          r={'advisory_lineage_completed':(p/'lineage.json').is_file() and (p/'lineage.json').stat().st_size>0,'release':'HOLD','authorization':'DENY'}
+          (p/'status.json').write_text(json.dumps(r,sort_keys=True,indent=2)+chr(10))
+          PY
+          cd gate-evidence
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      - name: Preserve historical succession proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: go-19r-postgres-054-lineage
+          path: gate-evidence/
+          if-no-files-found: error
+          retention-days: 30
