@@ -14,10 +14,12 @@ jobs:
       artifact_id: ${{ steps.preserve.outputs.artifact-id }}
       artifact_digest: ${{ steps.preserve.outputs.artifact-digest }}
     steps:
-      - name: Acquire public scanner release and exact OCI DB blob
+      - name: Reuse verified vendor scanner and observe OCI DB registry
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cat > candidate050.py <<'PALACO053FILE'
+          cat > candidate050.py <<'PALACO054FILE'
           """Offline-input and candidate image contract verifier; no release authority."""
           import hashlib,io,json,re,stat,tarfile,zipfile,sys
           from pathlib import Path
@@ -165,8 +167,8 @@ jobs:
               r.update(release='HOLD',authorization='DENY')
               (ev/(op+'-receipt.json')).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
           if __name__=='__main__':main()
-          PALACO053FILE
-          cat > custody053.py <<'PALACO053FILE'
+          PALACO054FILE
+          cat > custody053.py <<'PALACO054FILE'
           """Public-source scanner and vulnerability DB custody. Byte identity, not authorization."""
           import hashlib,json,os,re,stat,tarfile,zipfile,sys,shutil
           from pathlib import Path
@@ -250,44 +252,67 @@ jobs:
               elif mode=='materialize':r=materialize(sys.argv[2],sys.argv[3])
               else:raise ValueError('mode')
               print(json.dumps(r,sort_keys=True,indent=2))
-          PALACO053FILE
-          cat > acquire053.sh <<'PALACO053FILE'
+          PALACO054FILE
+          cat > acquire054.sh <<'PALACO054FILE'
           #!/usr/bin/env bash
-          # Public vendor acquisition; the only networked database acquisition step.
+          # Reuse the already byte-proven vendor release, then observe the registry DB manifest.
           set -euo pipefail
-          mkdir custody
           fetch() { curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 240 "$@"; }
-          fetch --max-filesize 8388608 https://api.github.com/repos/aquasecurity/trivy/releases/tags/v0.76.0 -o custody/release.json
-          fetch --max-filesize 536870912 https://github.com/aquasecurity/trivy/releases/download/v0.76.0/trivy_0.76.0_Linux-64bit.tar.gz -o custody/scanner.tar.gz
-          fetch --max-filesize 1048576 https://github.com/aquasecurity/trivy/releases/download/v0.76.0/trivy_0.76.0_checksums.txt -o custody/checksums.txt
-          token=$(fetch --max-filesize 1048576 'https://ghcr.io/token?service=ghcr.io&scope=repository%3Aaquasecurity%2Ftrivy-db%3Apull' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
-          test -n "$token"
-          echo "::add-mask::$token"
+          fetch --max-filesize 536870912 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/18028690253/zip" -o prior-custody.zip
+          python3 custody053.py open prior-custody.zip previous-custody sha256:8c9018b5a47b6806d6513580ebc8cee3d0ad6f0bc51e5197ed9d9cc163467553 > prior-custody-receipt.json
+          mkdir custody
+          for n in release.json scanner.tar.gz checksums.txt; do mv "previous-custody/$n" "custody/$n"; done
           reg=https://ghcr.io/v2/aquasecurity/trivy-db
-          fetch --max-filesize 8388608 -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' -D db-headers.txt "$reg/manifests/2" -o custody/db-manifest.json
-          python3 - <<'PY'
-          import os,json,re,hashlib
+          registry_status=REGISTRY_CONFIRMED
+          if ! fetch --max-filesize 1048576 'https://ghcr.io/token?service=ghcr.io&scope=repository%3Aaquasecurity%2Ftrivy-db%3Apull' -o registry-token.json; then
+            registry_status=ARCHIVED_REPLAY_ONLY
+          else
+            token=$(python3 -c 'import json;print(json.load(open("registry-token.json"))["token"])')
+            rm registry-token.json
+            test -n "$token"
+            echo "::add-mask::$token"
+            if ! fetch --max-filesize 8388608 -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' -D db-headers.txt "$reg/manifests/2" -o custody/db-manifest.json; then
+              registry_status=ARCHIVED_REPLAY_ONLY
+            fi
+          fi
+          if [ "$registry_status" = ARCHIVED_REPLAY_ONLY ]; then
+            # Explicitly record unavailable live manifest: no assertion of updated DB.
+            rm -f custody/db-manifest.json
+            cp previous-custody/db-manifest.json custody/db-manifest.json
+          else
+            python3 - <<'PY'
+          import re,hashlib
+          from pathlib import Path
+          raw=Path('custody/db-manifest.json').read_bytes()
+          headers=re.findall(r'^docker-content-digest:\s*(sha256:[a-f0-9]{64})\s*$',Path('db-headers.txt').read_text(),re.I|re.M)
+          assert headers and headers[-1]=='sha256:'+hashlib.sha256(raw).hexdigest(),'registry source digest'
+          PY
+          fi
+          python3 - "$registry_status" <<'PY'
+          import os,json,re,hashlib,sys
           from pathlib import Path
           p=Path('custody/db-manifest.json');raw=p.read_bytes()
-          header=re.findall(r'^docker-content-digest:\s*(sha256:[a-f0-9]{64})\s*$',Path('db-headers.txt').read_text(),re.I|re.M)
-          assert header and header[-1]=='sha256:'+hashlib.sha256(raw).hexdigest(),'registry digest'
           m=json.loads(raw);assert m['schemaVersion']==2 and m['mediaType']=='application/vnd.oci.image.manifest.v1+json' and len(m['layers'])==1
           for d in (m['config'],m['layers'][0]):
               assert re.fullmatch(r'sha256:[a-f0-9]{64}',d['digest']) and 0<d['size']<=4*1024**3
-          s={'scanner_release':'v0.76.0','database_repository':'ghcr.io/aquasecurity/trivy-db','database_tag':'2','database_manifest_digest':header[-1],'commit':os.environ['GITHUB_SHA'],'run':int(os.environ['GITHUB_RUN_ID']),'attempt':int(os.environ['GITHUB_RUN_ATTEMPT']),'release':'HOLD','authorization':'DENY'}
+          s={'scanner_release':'v0.76.0','database_repository':'ghcr.io/aquasecurity/trivy-db','database_tag':'2','database_manifest_digest':'sha256:'+hashlib.sha256(raw).hexdigest(),'commit':os.environ['GITHUB_SHA'],'run':int(os.environ['GITHUB_RUN_ID']),'attempt':int(os.environ['GITHUB_RUN_ATTEMPT']),'registry_status':sys.argv[1],'previous_custody_artifact':18028690253,'previous_custody_sha':'sha256:8c9018b5a47b6806d6513580ebc8cee3d0ad6f0bc51e5197ed9d9cc163467553','release':'HOLD','authorization':'DENY'}
           Path('custody/source.json').write_text(json.dumps(s,sort_keys=True,indent=2)+chr(10))
           Path('db-descriptors.txt').write_text(m['config']['digest']+chr(10)+m['layers'][0]['digest']+chr(10))
           PY
-          mapfile -t digests < db-descriptors.txt
-          fetch --max-filesize 8388608 -H "Authorization: Bearer $token" "$reg/blobs/${digests[0]}" -o custody/db-config.json
-          fetch --max-filesize 1073741824 -H "Authorization: Bearer $token" "$reg/blobs/${digests[1]}" -o custody/db-layer.tar.gz
-          unset token
+          if cmp -s custody/db-manifest.json previous-custody/db-manifest.json; then
+            mv previous-custody/db-config.json previous-custody/db-layer.tar.gz custody/
+          else
+            test "$registry_status" = REGISTRY_CONFIRMED
+            mapfile -t digests < db-descriptors.txt
+            fetch --max-filesize 8388608 -H "Authorization: Bearer $token" "$reg/blobs/${digests[0]}" -o custody/db-config.json
+            fetch --max-filesize 1073741824 -H "Authorization: Bearer $token" "$reg/blobs/${digests[1]}" -o custody/db-layer.tar.gz
+          fi
+          unset token GH_TOKEN
           python3 custody053.py freeze custody > custody-receipt.json
           python3 custody053.py materialize custody acquired-check > acquisition-snapshot.json
-          # No scanner execution or network calls during materialization.
-          rm -rf acquired-check
-          PALACO053FILE
-          bash acquire053.sh
+          rm -rf acquired-check previous-custody prior-custody.zip
+          PALACO054FILE
+          bash acquire054.sh
 
       - name: Preserve immutable scanner and DB custody
         id: preserve
@@ -1438,13 +1463,13 @@ jobs:
                   need(any(i[:3]==tuple(f['target']) and i[3:5]==(f['package'],f['installed']) for i in inventory),'unbound finding')
                   k=rowkey(f);need(k not in seen,'duplicate finding key');seen[k]=f
               counts={s:sum(f['severity']==s for f in seen.values()) for s in SEVERITIES}
-              need(n['counts']==counts and type(n['blockers']) is int and n['blockers']==sum(counts[s] for s in SEVERITIES[:3]),'finding counts')
+              need(type(n['counts']) is dict and all(type(v) is int for v in n['counts'].values()) and n['counts']==counts and type(n['blockers']) is int and n['blockers']==sum(counts[s] for s in SEVERITIES[:3]),'finding counts')
               return seen
           def validate(o):
-              need(set(o)=={'version','run','attempt','commit','observed_at','snapshot','policy','custody','acquisition','lanes','release','authorization'},'observation schema')
+              need(set(o)=={'version','run','attempt','commit','observed_at','registry_observation','snapshot','policy','custody','acquisition','lanes','release','authorization'},'observation schema')
               need(o['version']==1 and o['release']=='HOLD' and o['authorization']=='DENY','advisory authority scope')
               positive(o['run']);positive(o['attempt']);need(type(o['commit']) is str and re.fullmatch(r'[0-9a-f]{40}',o['commit']),'commit')
-              timekey(o['observed_at']);hash_ok(o['policy']);anchor(o['custody']);anchor(o['acquisition'])
+              timekey(o['observed_at']);need(o['registry_observation'] in ('REGISTRY_ACQUIRED','REGISTRY_CONFIRMED','ARCHIVED_REPLAY_ONLY'),'registry observation state');hash_ok(o['policy']);anchor(o['custody']);anchor(o['acquisition'])
               s=o['snapshot'];need(set(s)=={'database','scanner','metadata','database_manifest_digest','metadata_fields','release','authorization'},'snapshot schema')
               need(s['release']=='HOLD' and s['authorization']=='DENY','snapshot scope')
               for k in ('database','scanner','metadata'):
@@ -1493,6 +1518,7 @@ jobs:
                   need(not changes,'same-snapshot deterministic finding conflict')
                   transition='SAME_SNAPSHOT_REOBSERVED'
               else:
+                  need(o['registry_observation']!='ARCHIVED_REPLAY_ONLY','unobserved registry successor')
                   need(cur['database']!=prev['database'],'same DB bytes with divergent snapshot metadata')
                   need(timekey(cur['metadata_fields']['UpdatedAt'])>timekey(prev['metadata_fields']['UpdatedAt']),'DB rollback or same-time split view')
                   need(not any(r['observation']['snapshot']['database']['sha']==cur['database']['sha'] or r['observation']['snapshot']['database_manifest_digest']==cur['database_manifest_digest'] for r in history),'historical DB reintroduction')
@@ -1501,6 +1527,7 @@ jobs:
               if blockers:gate='HOLD_SECURITY_BLOCKERS'
               elif stale:gate='HOLD_STALE_DB'
               elif changes:gate='HOLD_FINDING_DRIFT_REVIEW'
+              elif o['registry_observation']=='ARCHIVED_REPLAY_ONLY':gate='HOLD_ARCHIVED_REPLAY_ONLY'
               else:gate='HOLD_GOVERNANCE'
               return {'transition':transition,'epoch':epoch,'changes':changes,'blockers':blockers,'fresh_at_observation':not stale,'gate':gate,'release':'HOLD','authorization':'DENY'}
           def record(history,o):
@@ -1542,7 +1569,9 @@ jobs:
                   raise
               finally:c.close()
           def export(db,expected_head):
-              c=connect(db)
+              # Read-only export must never implicitly initialize a missing ledger.
+              need(Path(db).is_file(),'ledger missing')
+              c=sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True,isolation_level=None)
               try:
                   c.execute('BEGIN')
                   rows=verify_history(read(c),expected_head)
@@ -1586,11 +1615,12 @@ jobs:
                       need(re.match(r'network_namespace=net:\[\d+\]\nuid=[1-9]\d*\ninterfaces=lo\nVersion: 0\.76\.0\n',f[f'offline-{i}.log'].decode()),'offline runtime evidence')
                   reports=[json.loads(f[f'scan-{i}.json']) for i in (1,2)]
                   times.extend(r['CreatedAt'] for r in reports)
+                  need(all(timekey(r['CreatedAt'])>=timekey(snap['metadata_fields']['UpdatedAt']) for r in reports),'scan predates DB snapshot')
                   r=compare(p,f['candidate-config.json'],*reports,snap,snap)
                   need(json.loads(f['scan-receipt.json'])==r,'derived scan receipt')
                   need(r['lane']==lane,'lane binding')
                   lanes[lane]={'manifest':r['manifest'],'config':r['config'],'transport':p['transport']['archive_sha256'],'report':brief(a),'normal':r['normalized']}
-              obs={'version':1,'commit':src['commit'],'run':src['run'],'attempt':src['attempt'],'observed_at':max(times,key=timekey),'snapshot':snap,'policy':policy,'custody':brief(anchors['custody']),'acquisition':brief(anchors['acquisition']),'lanes':lanes,'release':'HOLD','authorization':'DENY'}
+              obs={'version':1,'commit':src['commit'],'run':src['run'],'attempt':src['attempt'],'observed_at':max(times,key=timekey),'registry_observation':src.get('registry_status','REGISTRY_ACQUIRED'),'snapshot':snap,'policy':policy,'custody':brief(anchors['custody']),'acquisition':brief(anchors['acquisition']),'lanes':lanes,'release':'HOLD','authorization':'DENY'}
               return obs
           def seed(base):
               a=json.loads((base/'resolution053-anchors.json').read_text())
@@ -1705,7 +1735,7 @@ jobs:
                 }
               ]
             },
-            "genesis_head": "sha256:907c80b5c9413949914134c3955fc3acc1ac556c877d149c333dc9d50defa65c",
+            "genesis_head": "sha256:b8bf55d9ac5918b8830fca76fd43dc3da9ace8aa4dc631c5212b7d04797ca971",
             "plan_digests": {
               "pg17-a323": "sha256:449223271e644f5bad2c1a03e2e4eec5af86ecd64b8e26b07ebbf48fb9f30faf",
               "pg17-a324": "sha256:635f94a6174095e873cc77638a68b0f650b6b5a27cdd6a730bbc094b19acddef",
